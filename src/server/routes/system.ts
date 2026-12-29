@@ -8,7 +8,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AccountInfo, ArchiveInfo, SessionInfo } from '../../shared/api.js';
-import type { AppContext } from '../context.js';
+import { BUILD, type AppContext } from '../context.js';
 import type { Services } from '../http/app.js';
 import { badRequest, sendEventStream } from '../http/helpers.js';
 import {
@@ -74,6 +74,7 @@ export const systemRoutes =
               }
             : undefined,
         version: ctx.version,
+        ...(BUILD ? { build: BUILD } : {}),
         features: { rag: ctx.cfg.rag.enabled, calendar: ctx.cfg.processing.functions.events },
         archive: archiveInfo(ctx, req.access ?? undefined),
         login: {
