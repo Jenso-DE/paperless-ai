@@ -532,6 +532,8 @@ export interface SessionInfo {
     contrast?: 'standard' | 'high' | null;
   };
   version: string;
+  /** Name of an own build, e.g. "stapel2"; shown behind the version. Not set in releases. */
+  build?: string;
   features: { rag: boolean; calendar: boolean };
   /** The archive backend (null while it is not configured). */
   archive: ArchiveInfo | null;
