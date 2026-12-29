@@ -1427,7 +1427,20 @@ test('uploads a stack, which waits in the inbox and is split with a suggestion',
   await expect(dialog.getByRole('textbox', { name: 'Parts' })).toHaveValue('1-3');
   await expect(dialog.getByRole('heading', { name: 'Reifenrechnung' })).toBeVisible();
   await expect(dialog.getByRole('heading', { name: 'Kontoauszug' })).toBeHidden();
+
+  // A document is cut in two, in the list and from the large page; the rest gets no title.
+  const parts = dialog.getByRole('textbox', { name: 'Parts' });
+  await dialog.getByRole('button', { name: 'Split here: page 3 starts a new document' }).click();
+  await expect(parts).toHaveValue('1-2, 3');
+  await expect(dialog.getByRole('heading', { name: 'Document 2' })).toBeVisible();
+  if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}/stack-cut.png` });
+  await dialog.getByRole('button', { name: 'Enlarge page 2' }).click();
+  await dialog.getByRole('button', { name: 'Split here', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Split here', exact: true })).toBeHidden();
+  await dialog.getByRole('button', { name: 'Back to the parts' }).click();
+  await expect(parts).toHaveValue('1, 2, 3');
   await dialog.getByRole('button', { name: 'Suggest with AI' }).click();
+  await expect(parts).toHaveValue('1, 2-3');
 
   await dialog.getByRole('button', { name: 'Split all 2' }).click();
   await expect(dialog.getByRole('checkbox', { name: 'Analyse the new documents with AI' })).toBeChecked();

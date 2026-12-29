@@ -172,6 +172,8 @@ const de: Record<string, string> = {
   'Split all {n}': 'Alle {n} aufteilen',
   'Split off this document': 'Dieses Dokument abschließen',
   'Join with the one before': 'Mit vorigem zusammenfügen',
+  'Split here': 'Hier trennen',
+  'Split here: page {page} starts a new document': 'Hier trennen: Seite {page} beginnt ein neues Dokument',
   'Split off': 'Abschließen',
   'Parts already split off must keep their pages.': 'Bereits abgeschlossene Teile müssen ihre Seiten behalten.',
   'The new documents get the correspondent, type, tags and fields of this one. Removed pages stay in the original.': 'Die neuen Dokumente übernehmen Korrespondent, Dokumenttyp, Tags und Felder von diesem. Entfernte Seiten bleiben im Original erhalten.',

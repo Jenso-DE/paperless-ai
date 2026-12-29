@@ -3,7 +3,7 @@
  * split into new documents, merge several into one.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Merge, RotateCcw, RotateCw, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Merge, RotateCcw, RotateCw, Scissors, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import type { DocumentDetail, SplitSuggestion } from '@shared/api';
 import { Alert, Badge, Button, Field, IconButton, Input, Modal, useToast } from './ui';
 import { del, errorMessage, post } from '../lib/api';
@@ -262,23 +262,33 @@ export function SplitModal({
     });
   /** The part right before this one, when both can still become one document. */
   const joinable = (g: Part) => (createdOf(g) ? undefined : groups?.find((x) => x.to + 1 === g.from && !createdOf(x)));
-  const join = (before: Part, g: Part) => {
+  /** Put other parts in the place of some; what the user decided on needs no second look. */
+  const replaceParts = (old: Part[], next: { from: number; to: number; title: string }[]) => {
     if (!groups) return;
-    const joined = { from: before.from, to: g.to };
-    const list = groups.filter((x) => x !== g).map((x) => (x === before ? joined : x));
-    setParts(list.map((x) => (x.from === x.to ? `${x.from}` : `${x.from}-${x.to}`)).join(', '));
-    // The joined document keeps the title of its first part, and the user has just decided on it.
+    const list = groups.flatMap((g) => (g === old[0] ? next : old.includes(g) ? [] : [g]));
+    setParts(list.map((g) => (g.from === g.to ? `${g.from}` : `${g.from}-${g.to}`)).join(', '));
     setSuggestion(
-      (old) =>
-        old && {
-          ...old,
+      (s) =>
+        s && {
+          ...s,
           documents: [
-            ...old.documents.filter((d) => d.to < joined.from || d.from > joined.to),
-            { ...joined, title: before.title, confidence: 1 },
+            ...s.documents.filter((d) => old.every((g) => d.to < g.from || d.from > g.to)),
+            ...next.map((g) => ({ ...g, confidence: 1 })),
           ],
         },
     );
   };
+  const join = (before: Part, g: Part) =>
+    replaceParts([before, g], [{ from: before.from, to: g.to, title: before.title || g.title }]);
+  /** A new document starts at this page. */
+  const cut = (g: Part, page: number) =>
+    replaceParts(
+      [g],
+      [
+        { from: g.from, to: page - 1, title: g.title },
+        { from: page, to: g.to, title: '' },
+      ],
+    );
   /** One request per document: if one fails, it is clear which ones are there. */
   const split = async (list: Part[]) => {
     if (!groups) return;
@@ -435,6 +445,16 @@ export function SplitModal({
                   {removed.has(zoom) ? t('Keep page {page}', { page: zoom }) : t('Remove page {page}', { page: zoom })}
                 </Button>
               )}
+              {zoomed && zoom > zoomed.from && !createdOf(zoomed) && (
+                <Button
+                  variant="ghost"
+                  disabled={busy || suggesting}
+                  icon={<Scissors className="size-4" />}
+                  onClick={() => cut(zoomed, zoom)}
+                >
+                  {t('Split here')}
+                </Button>
+              )}
               <IconButton label={t('Previous page')} disabled={zoom <= 1} onClick={() => setZoom(zoom - 1)}>
                 <ArrowLeft className="size-4" />
               </IconButton>
@@ -538,13 +558,24 @@ export function SplitModal({
                       <div className="flex min-h-8 items-center justify-between pl-1">
                         <span className={cn('text-xs text-muted', removed.has(page) && 'line-through')}>{page}</span>
                         {!made && (
-                          <IconButton
-                            label={removed.has(page) ? t('Keep page {page}', { page }) : t('Remove page {page}', { page })}
-                            disabled={busy}
-                            onClick={() => toggleRemoved(page)}
-                          >
-                            {removed.has(page) ? <Undo2 className="size-3.5" /> : <Trash2 className="size-3.5" />}
-                          </IconButton>
+                          <span className="flex">
+                            {page > g.from && (
+                              <IconButton
+                                label={t('Split here: page {page} starts a new document', { page })}
+                                disabled={busy || suggesting}
+                                onClick={() => cut(g, page)}
+                              >
+                                <Scissors className="size-3.5" />
+                              </IconButton>
+                            )}
+                            <IconButton
+                              label={removed.has(page) ? t('Keep page {page}', { page }) : t('Remove page {page}', { page })}
+                              disabled={busy}
+                              onClick={() => toggleRemoved(page)}
+                            >
+                              {removed.has(page) ? <Undo2 className="size-3.5" /> : <Trash2 className="size-3.5" />}
+                            </IconButton>
+                          </span>
                         )}
                       </div>
                     </li>

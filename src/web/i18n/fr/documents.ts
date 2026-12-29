@@ -170,6 +170,8 @@ const fr: Record<string, string> = {
   'Split all {n}': 'Diviser les {n}',
   'Split off this document': 'Extraire ce document',
   'Join with the one before': 'Réunir avec le précédent',
+  'Split here': 'Diviser ici',
+  'Split here: page {page} starts a new document': 'Diviser ici : la page {page} commence un nouveau document',
   'Split off': 'Extraire',
   'Parts already split off must keep their pages.': 'Les parties déjà extraites doivent garder leurs pages.',
   'The new documents get the correspondent, type, tags and fields of this one. Removed pages stay in the original.': 'Les nouveaux documents reçoivent le correspondant, le type, les étiquettes et les champs de celui-ci. Les pages retirées restent dans l’original.',
