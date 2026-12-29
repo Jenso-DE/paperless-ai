@@ -70,6 +70,10 @@ COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 
+# Name of an own build, shown behind the version (docker build --build-arg BUILD=test1).
+ARG BUILD=
+ENV PAPERLESS_AI_BUILD=${BUILD}
+
 VOLUME ["/app/data"]
 EXPOSE 3000
 

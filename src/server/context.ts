@@ -30,6 +30,9 @@ import { retirementOf } from '../shared/aiModels.js';
  */
 export const VERSION: string = (JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
+/** Name of an own build (build argument BUILD of the Dockerfile), for display only: updates and backups compare VERSION. */
+export const BUILD: string = (process.env.PAPERLESS_AI_BUILD ?? '').trim().slice(0, 40);
+
 export class NotConfiguredError extends Error {
   constructor(message: string) {
     super(message);

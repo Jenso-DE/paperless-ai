@@ -40,7 +40,7 @@ import {
 import type { ProcessingStatus, SavedView } from '@shared/api';
 import { searchFromState } from './documents';
 import { errorMessage, get, post } from '../lib/api';
-import { guideUrl } from '../lib/guide';
+import { guideUrl, versionLabel } from '../lib/guide';
 import { cn } from '../lib/format';
 import { lang, LANGUAGES, setLanguage, t } from '../lib/i18n';
 import { hasUnsavedChanges, useInterval, useLocalStorage } from '../lib/hooks';
@@ -223,7 +223,7 @@ function UserMenu({
               <Avatar name={name} src={session?.user?.avatarUrl} />
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-fg">{name}</div>
-                <div className="text-xs text-faint">Paperless-AI v{session?.version}</div>
+                <div className="text-xs text-faint">Paperless-AI v{versionLabel(session)}</div>
               </div>
             </div>
             <div className="space-y-3 rounded-xl bg-surface-2 p-3">
@@ -665,7 +665,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const sidebarFor = (rail: boolean) => (
     <div className="flex h-full flex-col">
       <div className={cn('pt-5 pb-4', rail ? 'flex justify-center px-2' : 'px-4')}>
-        {rail ? <Logo /> : <Wordmark version={session?.version} />}
+        {rail ? <Logo /> : <Wordmark version={versionLabel(session)} />}
       </div>
       <div className={cn('pb-4', rail ? 'px-2' : 'px-3')}>
         <button
