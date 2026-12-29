@@ -607,7 +607,7 @@ function FoldersTab({ library, admin }: { library: LibraryInfo; admin: boolean }
                           : t('ignored'),
                   })}
                   {f.tags.length ? ` · ${t('tags {tags}', { tags: f.tags.join(', ') })}` : ''}
-                  {f.stack ? ` · ${t('stacks to split')}` : ''}
+                  {f.stack ? ` · ${t('stacks without separator sheets')}` : ''}
                   {f.skipAnalysis ? ` · ${t('no AI analysis')}` : ''}
                   {!f.enabled ? ` · ${t('paused')}` : ''}
                 </div>

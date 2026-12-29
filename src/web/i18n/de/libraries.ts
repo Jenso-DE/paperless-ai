@@ -76,7 +76,7 @@ const de: Record<string, string> = {
   'Become tags': 'Werden zu Tags',
   Ignored: 'Werden ignoriert',
   'Tags for every file': 'Tags für jede Datei',
-  'stacks to split': 'Stapel zum Aufteilen',
+  'stacks without separator sheets': 'Stapel ohne Trennblätter',
   'Files with several pages are read, not analysed, and wait in the inbox to be split. A single page is analysed as usual.':
     'Mehrseitige Dateien werden gelesen, aber nicht analysiert, und warten im Eingang auf das Aufteilen. Einzelseiten werden normal analysiert.',
   'Store only': 'Nur speichern',
