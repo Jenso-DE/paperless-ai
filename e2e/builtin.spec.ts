@@ -1411,11 +1411,29 @@ test('uploads a stack, which waits in the inbox and is split with a suggestion',
   await expect(dialog.getByRole('heading', { name: 'Kontoauszug' })).toBeVisible();
   await expect(dialog.getByText('1 blank page(s) are marked as removed.')).toBeVisible();
   if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}/stack-dialog.png` });
+
+  // Back from the large page, the list is where it was.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: size.width, height: 420 });
+  await dialog.getByRole('button', { name: 'Enlarge page 3' }).click();
+  await expect(dialog.getByRole('img', { name: 'Page 3' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Back to the parts' }).click();
+  await expect(dialog.getByRole('button', { name: 'Enlarge page 3' })).toBeInViewport({ ratio: 0.5 });
+  await page.setViewportSize(size);
+
+  // Two parts become one document, which keeps the title of the first.
+  await expect(dialog.getByRole('button', { name: 'Join with the one before' })).toHaveCount(1);
+  await dialog.getByRole('button', { name: 'Join with the one before' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Parts' })).toHaveValue('1-3');
+  await expect(dialog.getByRole('heading', { name: 'Reifenrechnung' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Kontoauszug' })).toBeHidden();
+  await dialog.getByRole('button', { name: 'Suggest with AI' }).click();
+
   await dialog.getByRole('button', { name: 'Split all 2' }).click();
   await expect(dialog.getByRole('checkbox', { name: 'Analyse the new documents with AI' })).toBeChecked();
   await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
   await expect(page).toHaveURL(/\/inbox$/);
   await expect(page.getByText('Drop documents here')).toBeVisible();
   await expect(page.getByText('Stacks to split')).toBeHidden();
-  expect(asked).toBe(1);
+  expect(asked).toBe(2);
 });

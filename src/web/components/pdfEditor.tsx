@@ -2,8 +2,8 @@
  * Editing the PDF of a document (built-in archive): turn, remove and reorder pages (a new version),
  * split into new documents, merge several into one.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, RotateCcw, RotateCw, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Merge, RotateCcw, RotateCw, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import type { DocumentDetail, SplitSuggestion } from '@shared/api';
 import { Alert, Badge, Button, Field, IconButton, Input, Modal, useToast } from './ui';
 import { del, errorMessage, post } from '../lib/api';
@@ -203,6 +203,16 @@ export function SplitModal({
   /** Page shown large. */
   const [zoom, setZoom] = useState<number | null>(null);
   const [finishing, setFinishing] = useState(false);
+  // The large page starts at its top; back in the list, the page shown last is in view again.
+  const content = useRef<HTMLDivElement>(null);
+  const lastZoom = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (zoom !== null) {
+      lastZoom.current = zoom;
+      content.current?.scrollIntoView({ block: 'start' });
+    } else if (lastZoom.current !== null)
+      content.current?.querySelector(`[data-page="${lastZoom.current}"]`)?.scrollIntoView({ block: 'center' });
+  }, [zoom, finishing]);
   /** Null: not chosen yet. */
   const [analyzeChoice, setAnalyze] = useState<boolean | null>(null);
   const [deleteOriginal, setDeleteOriginal] = useState(false);
@@ -250,6 +260,25 @@ export function SplitModal({
       if (!next.delete(page)) next.add(page);
       return next;
     });
+  /** The part right before this one, when both can still become one document. */
+  const joinable = (g: Part) => (createdOf(g) ? undefined : groups?.find((x) => x.to + 1 === g.from && !createdOf(x)));
+  const join = (before: Part, g: Part) => {
+    if (!groups) return;
+    const joined = { from: before.from, to: g.to };
+    const list = groups.filter((x) => x !== g).map((x) => (x === before ? joined : x));
+    setParts(list.map((x) => (x.from === x.to ? `${x.from}` : `${x.from}-${x.to}`)).join(', '));
+    // The joined document keeps the title of its first part, and the user has just decided on it.
+    setSuggestion(
+      (old) =>
+        old && {
+          ...old,
+          documents: [
+            ...old.documents.filter((d) => d.to < joined.from || d.from > joined.to),
+            { ...joined, title: before.title, confidence: 1 },
+          ],
+        },
+    );
+  };
   /** One request per document: if one fails, it is clear which ones are there. */
   const split = async (list: Part[]) => {
     if (!groups) return;
@@ -386,145 +415,158 @@ export function SplitModal({
         </>
       }
     >
-      {zoom !== null && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1 text-sm break-words">
-              {t('Page {page}', { page: zoom })}
-              {zoomed && ` · ${nameOf(zoomed)}`}
-            </span>
-            {zoomed && createdOf(zoomed) ? (
-              <Badge tone="success">{t('Done')}</Badge>
-            ) : (
-              <Button
-                variant="ghost"
-                disabled={busy}
-                icon={removed.has(zoom) ? <Undo2 className="size-4" /> : <Trash2 className="size-4" />}
-                onClick={() => toggleRemoved(zoom)}
-              >
-                {removed.has(zoom) ? t('Keep page {page}', { page: zoom }) : t('Remove page {page}', { page: zoom })}
-              </Button>
-            )}
-            <IconButton label={t('Previous page')} disabled={zoom <= 1} onClick={() => setZoom(zoom - 1)}>
-              <ArrowLeft className="size-4" />
-            </IconButton>
-            <IconButton label={t('Next page')} disabled={zoom >= total} onClick={() => setZoom(zoom + 1)}>
-              <ArrowRight className="size-4" />
-            </IconButton>
-          </div>
-          <img
-            key={zoom}
-            src={pageImage(zoom, 1000)}
-            alt={t('Page {page}', { page: zoom })}
-            className={cn('mx-auto w-full max-w-3xl rounded-lg border border-border', removed.has(zoom) && 'opacity-40')}
-          />
-        </div>
-      )}
-      <div className={cn('space-y-4', zoom !== null && 'hidden')}>
-        <Field
-          label={t('Parts')}
-          hint={t(
-            'The PDF has {total} page(s). Each comma starts a new document, e.g. “1-2, 3, 4-{last}”. Pages not named are left out.',
-            {
-              total,
-              last: Math.max(4, total),
-            },
-          )}
-        >
-          <Input value={parts} disabled={busy} onChange={(e) => setParts(e.target.value)} className="font-mono" />
-        </Field>
-        {total > 1 && !created.length && (
-          <div className="flex flex-wrap items-center gap-3">
-            <Button icon={<Sparkles className="size-4" />} loading={suggesting} onClick={() => void suggest()}>
-              {t('Suggest with AI')}
-            </Button>
-            <span className="min-w-0 flex-1 text-xs text-muted">
-              {t(
-                'Sends the first and last lines of each page to your AI provider. Scans without text are read first, which can take a few minutes.',
+      <div ref={content}>
+        {zoom !== null && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 text-sm break-words">
+                {t('Page {page}', { page: zoom })}
+                {zoomed && ` · ${nameOf(zoomed)}`}
+              </span>
+              {zoomed && createdOf(zoomed) ? (
+                <Badge tone="success">{t('Done')}</Badge>
+              ) : (
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  icon={removed.has(zoom) ? <Undo2 className="size-4" /> : <Trash2 className="size-4" />}
+                  onClick={() => toggleRemoved(zoom)}
+                >
+                  {removed.has(zoom) ? t('Keep page {page}', { page: zoom }) : t('Remove page {page}', { page: zoom })}
+                </Button>
               )}
-            </span>
+              <IconButton label={t('Previous page')} disabled={zoom <= 1} onClick={() => setZoom(zoom - 1)}>
+                <ArrowLeft className="size-4" />
+              </IconButton>
+              <IconButton label={t('Next page')} disabled={zoom >= total} onClick={() => setZoom(zoom + 1)}>
+                <ArrowRight className="size-4" />
+              </IconButton>
+            </div>
+            <img
+              key={zoom}
+              src={pageImage(zoom, 1000)}
+              alt={t('Page {page}', { page: zoom })}
+              className={cn('mx-auto w-full max-w-3xl rounded-lg border border-border', removed.has(zoom) && 'opacity-40')}
+            />
           </div>
         )}
-        {suggestion && suggestion.blank.some((p) => removed.has(p)) && (
-          <p className="text-xs text-muted">
-            {t('{n} blank page(s) are marked as removed. Bring one back with the arrow below it.', {
-              n: suggestion.blank.filter((p) => removed.has(p)).length,
-            })}
-          </p>
-        )}
-        {!groups && <Alert tone="warn">{t('The parts cannot be shown – check the numbers.')}</Alert>}
-        {groups && !valid && <Alert tone="warn">{t('Parts already split off must keep their pages.')}</Alert>}
-        {groups?.map((g) => {
-          const made = createdOf(g);
-          return (
-            <section
-              key={g.from}
-              aria-label={nameOf(g)}
-              className={cn('rounded-xl border p-3', made ? 'border-border bg-surface-2/60' : 'border-border')}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-medium break-words">{nameOf(g)}</h3>
-                <span className="text-xs text-muted">
-                  {g.from === g.to ? t('Page {page}', { page: g.from }) : t('Pages {from}–{to}', { from: g.from, to: g.to })}
-                </span>
-                {g.unsure && !made && <Badge tone="warn">{t('Please check')}</Badge>}
-                <span className="ml-auto">
-                  {made ? (
-                    <Badge tone="success">{t('Done')}</Badge>
-                  ) : (
-                    <Button variant="ghost" disabled={!canSplit || !open.includes(g)} onClick={() => void split([g])}>
-                      {t('Split off')}
-                    </Button>
-                  )}
-                </span>
-              </div>
-              <ul className={cn('mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6', made && 'opacity-60')}>
-                {Array.from({ length: g.to - g.from + 1 }, (_, k) => g.from + k).map((page) => (
-                  <li key={page} className="rounded-lg border border-border bg-surface-2 p-1">
-                    <button
-                      type="button"
-                      aria-label={t('Enlarge page {page}', { page })}
-                      onClick={() => setZoom(page)}
-                      className="flex aspect-[3/4] w-full cursor-zoom-in items-center justify-center overflow-hidden rounded"
-                    >
-                      <img
-                        src={pageImage(page, 240)}
-                        alt=""
-                        loading="lazy"
-                        className={cn('max-h-full max-w-full', removed.has(page) && 'opacity-25')}
-                      />
-                    </button>
-                    <div className="flex min-h-8 items-center justify-between pl-1">
-                      <span className={cn('text-xs text-muted', removed.has(page) && 'line-through')}>{page}</span>
-                      {!made && (
-                        <IconButton
-                          label={removed.has(page) ? t('Keep page {page}', { page }) : t('Remove page {page}', { page })}
-                          disabled={busy}
-                          onClick={() => toggleRemoved(page)}
-                        >
-                          {removed.has(page) ? <Undo2 className="size-3.5" /> : <Trash2 className="size-3.5" />}
-                        </IconButton>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          );
-        })}
-        <p className="text-xs text-muted">
-          {doc.stack
-            ? t(
-                'The new documents get the tags chosen for the upload; the analysis at the end finds the rest. Removed pages stay in the original.',
-              )
-            : stack
-              ? t(
-                  'The new documents start without correspondent, type, tags and fields: the analysis at the end finds their own. Removed pages stay in the original.',
-                )
-              : t(
-                  'The new documents get the correspondent, type, tags and fields of this one. Removed pages stay in the original.',
+        <div className={cn('space-y-4', zoom !== null && 'hidden')}>
+          <Field
+            label={t('Parts')}
+            hint={t(
+              'The PDF has {total} page(s). Each comma starts a new document, e.g. “1-2, 3, 4-{last}”. Pages not named are left out.',
+              {
+                total,
+                last: Math.max(4, total),
+              },
+            )}
+          >
+            <Input value={parts} disabled={busy} onChange={(e) => setParts(e.target.value)} className="font-mono" />
+          </Field>
+          {total > 1 && !created.length && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button icon={<Sparkles className="size-4" />} loading={suggesting} onClick={() => void suggest()}>
+                {t('Suggest with AI')}
+              </Button>
+              <span className="min-w-0 flex-1 text-xs text-muted">
+                {t(
+                  'Sends the first and last lines of each page to your AI provider. Scans without text are read first, which can take a few minutes.',
                 )}
-        </p>
+              </span>
+            </div>
+          )}
+          {suggestion && suggestion.blank.some((p) => removed.has(p)) && (
+            <p className="text-xs text-muted">
+              {t('{n} blank page(s) are marked as removed. Bring one back with the arrow below it.', {
+                n: suggestion.blank.filter((p) => removed.has(p)).length,
+              })}
+            </p>
+          )}
+          {!groups && <Alert tone="warn">{t('The parts cannot be shown – check the numbers.')}</Alert>}
+          {groups && !valid && <Alert tone="warn">{t('Parts already split off must keep their pages.')}</Alert>}
+          {groups?.map((g) => {
+            const made = createdOf(g);
+            const before = joinable(g);
+            return (
+              <section
+                key={g.from}
+                aria-label={nameOf(g)}
+                className={cn('rounded-xl border p-3', made ? 'border-border bg-surface-2/60' : 'border-border')}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-medium break-words">{nameOf(g)}</h3>
+                  <span className="text-xs text-muted">
+                    {g.from === g.to ? t('Page {page}', { page: g.from }) : t('Pages {from}–{to}', { from: g.from, to: g.to })}
+                  </span>
+                  {g.unsure && !made && <Badge tone="warn">{t('Please check')}</Badge>}
+                  <span className="ml-auto flex flex-wrap items-center justify-end gap-1">
+                    {before && (
+                      <Button
+                        variant="ghost"
+                        icon={<Merge className="size-4" />}
+                        disabled={busy || suggesting}
+                        onClick={() => join(before, g)}
+                      >
+                        {t('Join with the one before')}
+                      </Button>
+                    )}
+                    {made ? (
+                      <Badge tone="success">{t('Done')}</Badge>
+                    ) : (
+                      <Button variant="ghost" disabled={!canSplit || !open.includes(g)} onClick={() => void split([g])}>
+                        {t('Split off')}
+                      </Button>
+                    )}
+                  </span>
+                </div>
+                <ul className={cn('mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6', made && 'opacity-60')}>
+                  {Array.from({ length: g.to - g.from + 1 }, (_, k) => g.from + k).map((page) => (
+                    <li key={page} data-page={page} className="rounded-lg border border-border bg-surface-2 p-1">
+                      <button
+                        type="button"
+                        aria-label={t('Enlarge page {page}', { page })}
+                        onClick={() => setZoom(page)}
+                        className="flex aspect-[3/4] w-full cursor-zoom-in items-center justify-center overflow-hidden rounded"
+                      >
+                        <img
+                          src={pageImage(page, 240)}
+                          alt=""
+                          loading="lazy"
+                          className={cn('max-h-full max-w-full', removed.has(page) && 'opacity-25')}
+                        />
+                      </button>
+                      <div className="flex min-h-8 items-center justify-between pl-1">
+                        <span className={cn('text-xs text-muted', removed.has(page) && 'line-through')}>{page}</span>
+                        {!made && (
+                          <IconButton
+                            label={removed.has(page) ? t('Keep page {page}', { page }) : t('Remove page {page}', { page })}
+                            disabled={busy}
+                            onClick={() => toggleRemoved(page)}
+                          >
+                            {removed.has(page) ? <Undo2 className="size-3.5" /> : <Trash2 className="size-3.5" />}
+                          </IconButton>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+          <p className="text-xs text-muted">
+            {doc.stack
+              ? t(
+                  'The new documents get the tags chosen for the upload; the analysis at the end finds the rest. Removed pages stay in the original.',
+                )
+              : stack
+                ? t(
+                    'The new documents start without correspondent, type, tags and fields: the analysis at the end finds their own. Removed pages stay in the original.',
+                  )
+                : t(
+                    'The new documents get the correspondent, type, tags and fields of this one. Removed pages stay in the original.',
+                  )}
+          </p>
+        </div>
       </div>
     </Modal>
   );
