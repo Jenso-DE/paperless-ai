@@ -1,6 +1,7 @@
-# Test image of the "split stacks" branch, for this fork only (not part of the feature).
-# Every push is checked, then published as ghcr.io/<owner>/paperless-ai:stapel and :<version>-stapel<run>.
-name: Stapel image
+# Test image of my own version (4.13.1 plus split stacks and paging), for this fork only (not part of a feature).
+# Every push is checked, then published as ghcr.io/<owner>/paperless-ai:jenso and :<version>-jenso<run>.
+# :stapel is the former name and points to the same image. The file keeps its name: the run number belongs to it.
+name: Own image
 
 on:
   push:
@@ -49,7 +50,7 @@ jobs:
       - id: name
         run: |
           echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/paperless-ai" >> "$GITHUB_OUTPUT"
-          echo "version=$(node -p "require('./package.json').version")-stapel${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./package.json').version")-jenso${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -62,8 +63,9 @@ jobs:
           platforms: linux/amd64
           provenance: false
           push: true
-          build-args: BUILD=stapel${{ github.run_number }}
+          build-args: BUILD=jenso${{ github.run_number }}
           tags: |
+            ${{ steps.name.outputs.image }}:jenso
             ${{ steps.name.outputs.image }}:stapel
             ${{ steps.name.outputs.image }}:${{ steps.name.outputs.version }}
           labels: |
