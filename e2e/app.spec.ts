@@ -219,6 +219,62 @@ test('documents page filters, opens and edits documents and bulk-tags a selectio
   await expect(page.getByText('Geprüft').first()).toBeVisible();
 });
 
+test('pages through the documents of the list, in its order and with its filters', async ({ page }) => {
+  await login(page);
+  // Small pages, so that paging has to load more than the list did.
+  await page.route(/\/api\/documents\?/, (route) =>
+    route.continue({ url: route.request().url().replace('limit=50', 'limit=2') }),
+  );
+  await page.setViewportSize({ width: 1280, height: 420 });
+  const listed = page.waitForResponse(/\/api\/documents\?.*count=true/);
+  await page.goto('/documents?sort=title');
+  const total = ((await (await listed).json()) as { count: number }).count;
+  expect(total).toBeGreaterThan(5);
+  const all = (await (await page.request.get('/api/documents?sort=title&limit=250')).json()) as {
+    results: { id: number; title: string }[];
+  };
+  const order = all.results;
+  await page.getByRole('link', { name: order[0].title }).first().click();
+  const pager = page.getByRole('navigation', { name: 'Documents of the list' });
+  await expect(pager).toContainText(`1 of ${total}`);
+  await expect(pager.getByRole('button', { name: 'Previous document (←)' })).toBeDisabled();
+  await page.getByRole('tab', { name: 'Text' }).click();
+  await page.getByRole('heading', { level: 1 }).click();
+  // To the end with the button and the key; the tab stays.
+  for (let i = 1; i < order.length; i++) {
+    if (i % 2) await pager.getByRole('button', { name: 'Next document (→)' }).click();
+    else await page.keyboard.press('ArrowRight');
+    await expect(page).toHaveURL(new RegExp(`/documents/${order[i].id}$`));
+    await expect(pager).toContainText(`${i + 1} of ${total}`);
+    await expect(page.getByRole('heading', { level: 1, name: order[i].title, exact: true })).toBeVisible();
+  }
+  await expect(pager.getByRole('button', { name: 'Next document (→)' })).toBeDisabled();
+  await expect(page.getByRole('tab', { name: 'Text' })).toHaveAttribute('aria-selected', 'true');
+
+  // The keys belong to the field while typing, and unsaved changes are not lost without asking.
+  await page.getByRole('tab', { name: 'Details' }).click();
+  const last = order.at(-1)!;
+  await page.getByLabel('Title').fill('Nicht gespeichert');
+  await page.keyboard.press('ArrowLeft');
+  await expect(page).toHaveURL(new RegExp(`/documents/${last.id}$`));
+  await pager.getByRole('button', { name: 'Previous document (←)' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByLabel('Title')).toHaveValue('Nicht gespeichert');
+  await pager.getByRole('button', { name: 'Previous document (←)' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard' }).click();
+  await expect(page.getByLabel('Title')).toHaveValue(order.at(-2)!.title);
+
+  // A reload keeps the place, one click leads back to the list, a plain link has no neighbours.
+  await page.reload();
+  await expect(pager).toContainText(`${order.length - 1} of ${total}`);
+  if (process.env.PAGER_SHOT) await page.screenshot({ path: process.env.PAGER_SHOT });
+  await page.getByRole('button', { name: 'Documents', exact: true }).click();
+  await expect(page).toHaveURL(/\/documents\?sort=title$/);
+  await page.goto(`/documents/${last.id}`);
+  await expect(page.getByRole('heading', { level: 1, name: last.title, exact: true })).toBeVisible();
+  await expect(pager).toBeHidden();
+});
+
 test('settings validate and save without restart', async ({ page }) => {
   await login(page);
   await page.goto('/settings?tab=processing');
