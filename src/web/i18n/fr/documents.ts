@@ -155,6 +155,7 @@ const fr: Record<string, string> = {
   Split: 'Diviser',
   Parts: 'Parties',
   'Suggest with AI': 'Suggestion de l’IA',
+  'The AI is looking for the documents…': 'L’IA cherche les différents documents…',
   'Sends the first and last lines of each page to your AI provider. Scans without text are read first, which can take a few minutes.': 'Envoie les premières et dernières lignes de chaque page à votre fournisseur d’IA. Les scans sans texte sont d’abord lus, ce qui peut prendre quelques minutes.',
   'Pages {from}–{to}': 'Pages {from}–{to}',
   'Document {n}': 'Document {n}',

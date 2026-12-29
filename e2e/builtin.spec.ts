@@ -1381,8 +1381,11 @@ test('uploads a stack, which waits in the inbox and is split with a suggestion',
   await login(page);
   // Where the fake AI would split; the third page is blank.
   let asked = 0;
-  await page.route('**/split/suggest', (route) => {
+  let answer = () => {};
+  const wait = new Promise<void>((resolve) => (answer = resolve));
+  await page.route('**/split/suggest', async (route) => {
     asked++;
+    await wait;
     return route.fulfill({
       json: {
         documents: [
@@ -1407,7 +1410,15 @@ test('uploads a stack, which waits in the inbox and is split with a suggestion',
   await expect(page.getByText('Stacks to split')).toBeVisible();
   await page.getByRole('button', { name: 'Split', exact: true }).click();
 
+  // Nothing is divided before the AI has answered.
   const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'The AI is looking for the documents…' })).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: 'Parts' })).toHaveValue('1-3');
+  await expect(dialog.getByRole('textbox', { name: 'Parts' })).toBeDisabled();
+  await expect(dialog.getByRole('region')).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: 'Split', exact: true })).toBeDisabled();
+  if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}/stack-waiting.png` });
+  answer();
   await expect(dialog.getByRole('heading', { name: 'Kontoauszug' })).toBeVisible();
   await expect(dialog.getByText('1 blank page(s) are marked as removed.')).toBeVisible();
   if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}/stack-dialog.png` });

@@ -193,7 +193,9 @@ export function SplitModal({
 }) {
   const toast = useToast();
   const total = doc.page_count ?? 1;
-  const [parts, setParts] = useState(total > 1 ? `1, 2-${total}` : '1');
+  // A stack starts as one document: "1, 2-41" would look like a result before the AI has answered.
+  const whole = total > 1 ? `1-${total}` : '1';
+  const [parts, setParts] = useState(total > 1 && !autoSuggest && !doc.stack ? `1, 2-${total}` : whole);
   const [suggestion, setSuggestion] = useState<SplitSuggestion | null>(null);
   const [suggesting, setSuggesting] = useState(false);
   /** Pages that go into no new document. */
@@ -221,7 +223,9 @@ export function SplitModal({
   // which the analysis would keep, but an analysis of their own.
   const stack = suggestion !== null || Boolean(doc.stack);
   const analyze = analyzeChoice ?? stack;
-  const groups = groupsOf(parts, total, suggestion);
+  // While the AI looks for the documents, nothing is divided yet.
+  const shownParts = suggesting ? whole : parts;
+  const groups = groupsOf(shownParts, total, suggesting ? null : suggestion);
   const createdOf = (g: Part, list = created) => list.find((c) => c.from === g.from && c.to === g.to);
   // A part that was split off must stay as it is, or its pages would end up in two documents.
   const valid = groups !== null && created.every((c) => groups.some((g) => createdOf(g) === c));
@@ -229,7 +233,8 @@ export function SplitModal({
   const open = groups?.filter((g) => !createdOf(g) && pagesOf(g).length > 0) ?? [];
   const wholeFile = groups?.length === 1 && pagesOf(groups[0]).length === total;
   const canSplit = valid && !wholeFile && !busy && !suggesting;
-  const nameOf = (g: Part) => g.title || t('Document {n}', { n: (groups?.indexOf(g) ?? 0) + 1 });
+  const nameOf = (g: Part) =>
+    suggesting ? t('The AI is looking for the documents…') : g.title || t('Document {n}', { n: (groups?.indexOf(g) ?? 0) + 1 });
   const zoomed = zoom === null ? undefined : groups?.find((g) => zoom >= g.from && zoom <= g.to);
   const pagesLeft = total - created.reduce((n, c) => n + c.pages, 0);
   const pageImage = (page: number, width: number) =>
@@ -410,7 +415,11 @@ export function SplitModal({
             disabled={!canSplit || !open.length}
             onClick={() => void split(open)}
           >
-            {created.length ? t('Split the remaining {n}', { n: open.length }) : t('Split all {n}', { n: open.length })}
+            {created.length
+              ? t('Split the remaining {n}', { n: open.length })
+              : wholeFile
+                ? t('Split')
+                : t('Split all {n}', { n: open.length })}
           </Button>
           {zoomed && (
             <Button
@@ -481,7 +490,12 @@ export function SplitModal({
               },
             )}
           >
-            <Input value={parts} disabled={busy} onChange={(e) => setParts(e.target.value)} className="font-mono" />
+            <Input
+              value={shownParts}
+              disabled={busy || suggesting}
+              onChange={(e) => setParts(e.target.value)}
+              className="font-mono"
+            />
           </Field>
           {total > 1 && !created.length && (
             <div className="flex flex-wrap items-center gap-3">
@@ -533,9 +547,11 @@ export function SplitModal({
                     {made ? (
                       <Badge tone="success">{t('Done')}</Badge>
                     ) : (
-                      <Button variant="ghost" disabled={!canSplit || !open.includes(g)} onClick={() => void split([g])}>
-                        {t('Split off')}
-                      </Button>
+                      !suggesting && (
+                        <Button variant="ghost" disabled={!canSplit || !open.includes(g)} onClick={() => void split([g])}>
+                          {t('Split off')}
+                        </Button>
+                      )
                     )}
                   </span>
                 </div>

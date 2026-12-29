@@ -157,6 +157,7 @@ const de: Record<string, string> = {
   Split: 'Aufteilen',
   Parts: 'Teile',
   'Suggest with AI': 'KI-Vorschlag',
+  'The AI is looking for the documents…': 'Die KI sucht die einzelnen Dokumente …',
   'Sends the first and last lines of each page to your AI provider. Scans without text are read first, which can take a few minutes.': 'Schickt die ersten und letzten Zeilen jeder Seite an deinen KI-Anbieter. Scans ohne Text werden vorher gelesen, das kann ein paar Minuten dauern.',
   'Pages {from}–{to}': 'Seiten {from}–{to}',
   'Document {n}': 'Dokument {n}',
