@@ -1376,3 +1376,46 @@ for (const { name, locale, texts } of [
     await context.close();
   });
 }
+
+test('uploads a stack, which waits in the inbox and is split with a suggestion', async ({ page }) => {
+  await login(page);
+  // Where the fake AI would split; the third page is blank.
+  let asked = 0;
+  await page.route('**/split/suggest', (route) => {
+    asked++;
+    return route.fulfill({
+      json: {
+        documents: [
+          { from: 1, to: 1, title: 'Reifenrechnung', confidence: 0.9 },
+          { from: 2, to: 3, title: 'Kontoauszug', confidence: 0.9 },
+        ],
+        pages: 3,
+        blank: [3],
+        ocr: false,
+        model: 'mock-gpt',
+      },
+    });
+  });
+  await page.goto('/inbox');
+  await page.getByRole('switch', { name: 'Stack without separator sheets' }).click();
+  await expect(page.getByRole('switch', { name: 'Do not analyse with the AI' })).toBeDisabled();
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'stapel.pdf',
+    mimeType: 'application/pdf',
+    buffer: makePdf([['Reifenhandel Rechnung 17'], ['Kontoauszug Musterbank 12'], ['']]),
+  });
+  await expect(page.getByText('Stacks to split')).toBeVisible();
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'Kontoauszug' })).toBeVisible();
+  await expect(dialog.getByText('1 blank page(s) are marked as removed.')).toBeVisible();
+  if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}/stack-dialog.png` });
+  await dialog.getByRole('button', { name: 'Split all 2' }).click();
+  await expect(dialog.getByRole('checkbox', { name: 'Analyse the new documents with AI' })).toBeChecked();
+  await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
+  await expect(page).toHaveURL(/\/inbox$/);
+  await expect(page.getByText('Drop documents here')).toBeVisible();
+  await expect(page.getByText('Stacks to split')).toBeHidden();
+  expect(asked).toBe(1);
+});
