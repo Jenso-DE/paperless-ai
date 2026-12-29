@@ -85,13 +85,13 @@ import { useMetadata, type CustomFieldMeta, type MetadataLookup } from '../lib/m
 import { fieldDraftValue, formatMonetary } from '../components/customFieldInput';
 import { useLiveEvents } from '../lib/live';
 import { useSession } from '../lib/session';
+import { extendTrail, FROM_LIST, LIST_PAGE, saveTrail, type DocumentTrail } from '../lib/documentTrail';
 import { t } from '../lib/i18n';
 import { clickSelect } from '../lib/rangeSelect';
 import { includedTags as includedTagsOf, nextTagFilter, tagModeOf, withTagMode, type TagMode } from '../lib/tagFilter';
 import { FilterChips } from '../components/filterChips';
 import { EditViewButton, SAVED_VIEWS_CHANGED, savedViewsChanged } from '../components/SavedViewEditor';
 
-const PAGE = 50;
 
 /** Sizes of the tiles in the grid (#1114): the smallest width of a tile. */
 const TILE_GRID: Record<TileSize, string> = {
@@ -129,7 +129,7 @@ function TileActions({ id, overlay }: { id: number; overlay?: boolean }) {
   const round = 'flex size-8 items-center justify-center rounded-full bg-surface/95 text-fg shadow-sm hover:bg-surface';
   const links = (
     <>
-      <Link href={`/documents/${id}`} title={t('Details')} aria-label={t('Details')} className={overlay ? round : undefined}>
+      <Link href={`/documents/${id}`} state={FROM_LIST} title={t('Details')} aria-label={t('Details')} className={overlay ? round : undefined}>
         <FileText className="size-4" />
       </Link>
       <a href={`/api/documents/${id}/file`} target="_blank" rel="noopener" title={t('Preview')} aria-label={t('Preview')} className={overlay ? round : undefined}>
@@ -958,6 +958,8 @@ export default function DocumentsPage() {
     set({ view: next });
   };
   const generation = useRef(0);
+  /** For paging through the documents of this list (pages/Document.tsx). */
+  const trail = useRef<DocumentTrail>({ params: {}, ids: [], cursor: null, count: null });
 
   const load = useCallback(
     async (append: string | null = null) => {
@@ -965,10 +967,14 @@ export default function DocumentsPage() {
       setLoading(true);
       try {
         const res = await get<DocumentListResponse>(
-          `/api/documents${qs({ ...params, limit: PAGE, cursor: append ?? undefined, count: !append })}`,
+          `/api/documents${qs({ ...params, limit: LIST_PAGE, cursor: append ?? undefined, count: !append })}`,
         );
         if (gen !== generation.current) return;
         setRows((r) => (append ? [...r, ...res.results] : res.results));
+        trail.current = append
+          ? extendTrail(trail.current, res)
+          : { params, ids: res.results.map((d) => d.id), cursor: res.nextCursor, count: res.count };
+        saveTrail(trail.current);
         setCursor(res.nextCursor);
         if (!append) {
           setCount(res.count);
@@ -1339,6 +1345,7 @@ export default function DocumentsPage() {
                         <Link
                           id={`tile-${d.id}`}
                           href={`/documents/${d.id}`}
+                          state={FROM_LIST}
                           title={correspondent ? `${correspondent}: ${d.title}` : d.title}
                           className="after:absolute after:inset-0 after:content-[''] hover:underline focus-visible:outline-none focus-visible:after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-accent"
                         >
@@ -1443,7 +1450,7 @@ export default function DocumentsPage() {
                         </button>
                       </td>
                       <td className="px-2 py-2">
-                        <Link href={`/documents/${d.id}`} className="flex min-w-0 gap-3">
+                        <Link href={`/documents/${d.id}`} state={FROM_LIST} className="flex min-w-0 gap-3">
                           <DocumentThumb id={d.id} className="hidden h-12 w-9 shrink-0 rounded border border-border sm:flex" />
                           <span className="min-w-0">
                             <span className="block font-medium text-fg hover:underline">

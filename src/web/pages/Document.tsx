@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useParams } from 'wouter';
+import { useHistoryState } from 'wouter/use-browser-location';
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Download,
   ExternalLink,
   FileText,
@@ -17,7 +20,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import type { ActivityItem, DocumentDetail, StoragePathInfo } from '@shared/api';
+import type { ActivityItem, DocumentDetail, DocumentListResponse, StoragePathInfo } from '@shared/api';
 import { Page } from '../components/Layout';
 import {
   Alert,
@@ -26,6 +29,7 @@ import {
   Card,
   EmptyState,
   Field,
+  IconButton,
   Input,
   LinkButton,
   Select,
@@ -44,9 +48,10 @@ import { RunWorkflowModal } from '../components/workflowEditor';
 import { editablePdf, PageEditorModal, SplitModal } from '../components/pdfEditor';
 import { ShareModal } from '../components/shareLinks';
 import { NotesPanel } from '../components/notes';
-import { ApiError, del, errorMessage, get, patch, post } from '../lib/api';
-import { useAsync, useUnsavedChanges } from '../lib/hooks';
-import { cn, formatDate, timeAgo } from '../lib/format';
+import { ApiError, del, errorMessage, get, patch, post, qs } from '../lib/api';
+import { extendTrail, FROM_LIST, LIST_PAGE, readTrail, saveTrail } from '../lib/documentTrail';
+import { hasUnsavedChanges, useAsync, useUnsavedChanges } from '../lib/hooks';
+import { cn, formatDate, formatNumber, timeAgo } from '../lib/format';
 import { useMetadata, type MetadataLookup } from '../lib/metadata';
 import { useLiveEvents } from '../lib/live';
 import { useSession } from '../lib/session';
@@ -411,6 +416,89 @@ function DocChat({ docId }: { docId: number }) {
   );
 }
 
+/** Where the arrow keys have a meaning of their own. */
+const OWN_ARROWS =
+  'input, textarea, select, [contenteditable="true"], [role="tablist"], [role="menu"], [role="listbox"], audio, video';
+
+/** On to the previous and next document of the list this one was opened from. */
+function DocumentPager({ id }: { id: number }) {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [, navigate] = useLocation();
+  const fromList = useHistoryState<{ fromList?: boolean } | null>()?.fromList === true;
+  const [trail, setTrail] = useState(readTrail);
+  const busy = useRef(false);
+  const index = fromList && trail ? trail.ids.indexOf(id) : -1;
+  const hasNext = index >= 0 && trail !== null && (index < trail.ids.length - 1 || trail.cursor !== null);
+
+  const go = useCallback(
+    async (step: 1 | -1) => {
+      if (busy.current || !trail || index < 0) return;
+      busy.current = true;
+      try {
+        let list = trail;
+        // Past what the list had loaded: fetch its next page.
+        if (step === 1 && index === list.ids.length - 1 && list.cursor) {
+          const res = await get<DocumentListResponse>(
+            `/api/documents${qs({ ...list.params, limit: LIST_PAGE, cursor: list.cursor, count: false })}`,
+          );
+          list = extendTrail(list, res);
+          saveTrail(list);
+          setTrail(list);
+        }
+        const target = list.ids[index + step];
+        if (target === undefined) return;
+        if (
+          hasUnsavedChanges() &&
+          !(await confirm({
+            title: t('Discard unsaved changes?'),
+            message: t('Your changes on this page have not been saved yet.'),
+            confirmLabel: t('Discard'),
+            danger: true,
+          }))
+        )
+          return;
+        // Replaced, so that "back" leads to the list and not through every document seen.
+        navigate(`/documents/${target}`, { replace: true, state: FROM_LIST });
+      } catch (err) {
+        toast.error(errorMessage(err));
+      } finally {
+        busy.current = false;
+      }
+    },
+    [trail, index, confirm, navigate, toast],
+  );
+
+  useEffect(() => {
+    if (index < 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.target instanceof Element && e.target.closest(OWN_ARROWS)) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      e.preventDefault();
+      void go(e.key === 'ArrowRight' ? 1 : -1);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [index, go]);
+
+  if (index < 0 || !trail) return null;
+  return (
+    <nav aria-label={t('Documents of the list')} className="flex items-center gap-1 text-sm text-muted">
+      <IconButton label={t('Previous document (←)')} disabled={index === 0} onClick={() => void go(-1)}>
+        <ChevronLeft className="size-4" />
+      </IconButton>
+      <span className="tabular-nums" aria-live="polite">
+        {t('{n} of {total}', { n: formatNumber(index + 1), total: formatNumber(Math.max(trail.count ?? 0, trail.ids.length)) })}
+      </span>
+      <IconButton label={t('Next document (→)')} disabled={!hasNext} onClick={() => void go(1)}>
+        <ChevronRight className="size-4" />
+      </IconButton>
+    </nav>
+  );
+}
+
 export default function DocumentPage() {
   const params = useParams<{ id: string }>();
   const id = Number(params.id);
@@ -434,7 +522,10 @@ export default function DocumentPage() {
   useLiveEvents((e) => {
     if ('id' in e && e.id === id && e.type !== 'document.deleted') void doc.reload();
   });
-  const d = doc.data;
+  // While the next document loads, the one before must not be shown under its id.
+  const d = doc.data?.id === id ? doc.data : undefined;
+  const shownId = useRef(id);
+  shownId.current = id;
   const canEdit = d?.role !== 'viewer';
 
   const analyse = async (ocr = false) => {
@@ -465,9 +556,23 @@ export default function DocumentPage() {
     }
   };
 
+  const top = (
+    <div className="mb-1 flex min-h-8 items-center gap-4">
+      <button
+        type="button"
+        onClick={() => (window.history.length > 1 ? window.history.back() : navigate('/documents'))}
+        className="inline-flex items-center gap-1 text-sm text-muted hover:text-fg"
+      >
+        <ArrowLeft className="size-4" /> {t('Documents')}
+      </button>
+      <DocumentPager id={id} />
+    </div>
+  );
+
   if (doc.error)
     return (
       <Page>
+        {top}
         <Alert tone="danger">{doc.error}</Alert>
       </Page>
     );
@@ -476,13 +581,7 @@ export default function DocumentPage() {
     <Page wide>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <button
-            type="button"
-            onClick={() => (window.history.length > 1 ? window.history.back() : navigate('/documents'))}
-            className="mb-1 inline-flex items-center gap-1 text-sm text-muted hover:text-fg"
-          >
-            <ArrowLeft className="size-4" /> {t('Documents')}
-          </button>
+          {top}
           {d ? (
             <>
               <h1 className="text-xl font-semibold tracking-tight break-words text-fg">{d.title}</h1>
@@ -589,7 +688,7 @@ export default function DocumentPage() {
             {!d ? (
               <Skeleton className="h-64" />
             ) : tab === 'details' ? (
-              <DetailsForm doc={d} meta={meta} onSaved={(n) => doc.setData(n)} />
+              <DetailsForm key={id} doc={d} meta={meta} onSaved={(n) => n.id === shownId.current && doc.setData(n)} />
             ) : tab === 'text' ? (
               d.content ? (
                 <Textarea
@@ -616,7 +715,7 @@ export default function DocumentPage() {
             ) : tab === 'activity' ? (
               <ActivityList docId={id} version={d.modified} onChanged={() => void doc.reload()} />
             ) : (
-              <DocChat docId={id} />
+              <DocChat key={id} docId={id} />
             )}
           </div>
         </Card>
