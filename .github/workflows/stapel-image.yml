@@ -1,4 +1,4 @@
-# Test image of my own version (4.13.1 plus split stacks and paging), for this fork only (not part of a feature).
+# Test image of my own version (4.13.2 plus split stacks), for this fork only (not part of a feature).
 # Every push is checked, then published as ghcr.io/<owner>/paperless-ai:jenso and :<version>-jenso<run>.
 # :stapel is the former name and points to the same image. The file keeps its name: the run number belongs to it.
 name: Own image
