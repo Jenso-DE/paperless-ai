@@ -73,9 +73,10 @@ COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 
-# Name of an own build, shown behind the version (docker build --build-arg BUILD=test1).
+# Name of an own build, shown behind the version (docker build --build-arg BUILD=test1). A file, not a
+# variable: a container created again with its old settings (Portainer: Recreate) keeps the old variables.
 ARG BUILD=
-ENV PAPERLESS_AI_BUILD=${BUILD}
+RUN printf '%s' "$BUILD" > build-name.txt
 
 VOLUME ["/app/data"]
 EXPOSE 3000
