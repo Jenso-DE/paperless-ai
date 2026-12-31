@@ -4,6 +4,7 @@
  *   POST /api/documents/:id/pages   { pages: [{ page, rotate? }] }  → a new version: these pages, in this order, turned
  *   POST /api/documents/:id/split   { parts: "1-2, 3-5" | [[1,2],[3,4,5]], titles?, inherit?, deleteOriginal? }  → new documents
  *   POST /api/documents/:id/split/suggest  → where the AI would split (changes nothing)
+ *   POST /api/documents/:id/split/duplicates  { parts: [[1,2],[3]] }  → which of them the archive has already (no AI, changes nothing)
  *   GET  /api/documents/stacks  → uploaded stacks that wait to be split
  *   POST /api/documents/:id/split/done  → the stack is dealt with (it may stay, as a document)
  *   POST /api/documents/merge       { ids, title?, deleteOriginals? }  → one new document
@@ -22,7 +23,7 @@ import { editPages, mergePdfs, pageCount, parseParts, splitPdf, type PageEdit } 
 import { blankPages, pdfPageTexts, renderPdfPage } from '../archive/files.js';
 import { suggestSplit } from '../archive/splitSuggest.js';
 import { readableChars } from '../ocr/render.js';
-import type { SplitSuggestion, StackInfo } from '../../shared/api.js';
+import type { SamePaper, SplitSuggestion, StackInfo } from '../../shared/api.js';
 import { canEdit, hasScope, userIdOf, type AccessScope } from '../access/scope.js';
 import { audit } from '../access/context.js';
 import { ANALYSIS_SKIPPED_REASON, STACK_REASON } from '../processing/engine.js';
@@ -249,6 +250,46 @@ export const pdfEditRoutes =
       },
     );
 
+    /** The texts of the pages of a PDF, as they were read for the suggestion: reading a scan again would take minutes. */
+    const pageTexts = new Map<string, string[]>();
+    const textsKey = (row: { id: number; current_version: number }) => `${row.id}:${row.current_version}`;
+    /** Page texts of the PDF; what is missing there comes from the archived PDF, which has what the OCR read. */
+    const storedTexts = async (b: LocalBackend, row: { id: number; current_version: number }, bytes: Uint8Array) => {
+      const pages = await pdfPageTexts(bytes);
+      const archived = pages.every((p) => readableChars(p)) ? undefined : b.fileRow(row.id, row.current_version, 'archive');
+      if (archived) fillTexts(pages, await pdfPageTexts(new Uint8Array(await b.blobs.read(archived.blob_sha256))));
+      return pages;
+    };
+    const fillTexts = (pages: string[], texts: string[]) => {
+      if (texts.length === pages.length) texts.forEach((text, i) => (pages[i] = readableChars(pages[i]) ? pages[i] : text));
+    };
+
+    app.post(
+      '/api/documents/:id/split/duplicates',
+      {
+        schema: {
+          tags: ['Documents'],
+          summary: 'Which parts of a stack are in the archive already',
+          description:
+            'For each part (page numbers) the document that is most likely the same paper, scanned before, or null. Compares the texts: dates, amounts, numbers and names must agree, so it rather misses one than names a wrong one. No AI; pages without text are not read for it. Changes nothing.',
+          params: id,
+          body: z.object({
+            parts: z
+              .array(z.array(z.number().int().min(1)).min(1))
+              .min(1)
+              .max(500),
+          }),
+        },
+      },
+      async (req): Promise<{ documents: (SamePaper | null)[] }> => {
+        const b = local();
+        const row = b.editableRow(req.access!, req.params.id);
+        const pages = pageTexts.get(textsKey(row)) ?? (await storedTexts(b, row, (await pdfOf(b, req.access!, row.id)).bytes));
+        const texts = req.body.parts.map((part) => part.map((p) => pages[p - 1] ?? '').join('\n'));
+        return { documents: await b.samePapers(req.access!, texts, row.id) };
+      },
+    );
+
     app.post(
       '/api/documents/:id/split/suggest',
       {
@@ -266,20 +307,19 @@ export const pdfEditRoutes =
         const pages = await pdfPageTexts(bytes);
         if (pages.length < 2) throw badRequest('The PDF has only one page');
         const missing = () => pages.some((p) => !readableChars(p));
-        const fill = (texts: string[]) => {
-          if (texts.length === pages.length) texts.forEach((text, i) => (pages[i] = readableChars(pages[i]) ? pages[i] : text));
-        };
         let ocrUsed = false;
         if (missing()) {
           // A scan the OCR has read already has its text in the archived PDF; what is empty there is blank.
           const archived = b.fileRow(row.id, row.current_version, 'archive');
           const before = pages.filter((p) => readableChars(p)).length;
-          if (archived) fill(await pdfPageTexts(new Uint8Array(await b.blobs.read(archived.blob_sha256))));
+          if (archived) fillTexts(pages, await pdfPageTexts(new Uint8Array(await b.blobs.read(archived.blob_sha256))));
           if (pages.filter((p) => readableChars(p)).length === before) {
-            fill(await ocr.readPages(req.params.id, bytes));
+            fillTexts(pages, await ocr.readPages(req.params.id, bytes));
             ocrUsed = true;
           }
         }
+        pageTexts.set(textsKey(row), pages);
+        if (pageTexts.size > 5) pageTexts.delete(pageTexts.keys().next().value!);
         const suggestion = await suggestSplit(ctx, pages, row.id);
         // The OCR reads a punch hole as "0": one character is no text. What counts is the look of the page.
         const candidates = pages.flatMap((p, i) => (readableChars(p) <= 1 ? [i + 1] : []));

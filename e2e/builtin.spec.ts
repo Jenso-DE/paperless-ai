@@ -1644,3 +1644,70 @@ test('uploads a stack, which waits in the inbox and is split with a suggestion',
   await expect(page.getByText('Stacks to split')).toBeHidden();
   expect(asked).toBe(2);
 });
+
+test('names a letter of a stack that is in the archive already, and leaves it out', async ({ page }) => {
+  await login(page);
+  const letter = (day: string, number: string, amount: string) => [
+    'Nordlicht Energie GmbH, Hafenstrasse 4, 28217 Bremen',
+    'Herrn Peter Beispiel, Musterweg 12, 28195 Bremen',
+    `Bremen, ${day}`,
+    `Rechnungsnummer ${number}, Kundennummer 40118822`,
+    'Guten Tag, wir berechnen Ihnen den folgenden Verbrauch.',
+    'Bitte ueberweisen Sie den Betrag innerhalb von 14 Tagen.',
+    `Grundpreis 11,90 EUR, Gesamtbetrag ${amount} EUR`,
+    'Vielen Dank fuer Ihr Vertrauen, Ihr Kundenservice',
+  ];
+  const march = letter('01.03.2023', '88120440', '101,36');
+  const april = letter('02.04.2023', '88121811', '104,20');
+  const upload = (name: string, pages: string[][], fields: Record<string, string>) =>
+    appRequest(page).post('/api/documents/upload', {
+      multipart: { file: { name, mimeType: 'application/pdf', buffer: makePdf(pages) }, ...fields },
+    });
+  expect((await upload('strom.pdf', [march], { skipAnalysis: 'true', title: 'Strom März' })).ok()).toBe(true);
+  await page.route('**/split/suggest', (route) =>
+    route.fulfill({
+      json: {
+        documents: [
+          { from: 1, to: 1, title: 'Abrechnung März', confidence: 0.9 },
+          { from: 2, to: 2, title: 'Abrechnung April', confidence: 0.9 },
+        ],
+        pages: 2,
+        blank: [],
+        ocr: false,
+        model: 'mock-gpt',
+      },
+    }),
+  );
+  expect((await upload('nochmal.pdf', [[...march, 'Eingegangen'], april], { stack: 'true' })).ok()).toBe(true);
+  await page.goto('/inbox');
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+
+  const dialog = page.getByRole('dialog');
+  const first = dialog.getByRole('region', { name: 'Abrechnung März' });
+  await expect(first.getByText('Probably in the archive already')).toBeVisible();
+  await expect(first.getByRole('link', { name: /Strom März/ })).toBeVisible();
+  // Next month's invoice is almost the same text, but no duplicate.
+  await expect(dialog.getByText('Probably in the archive already')).toHaveCount(1);
+
+  await first.getByRole('button', { name: 'Compare' }).click();
+  await expect(dialog.getByRole('img', { name: 'In this stack' })).toBeVisible();
+  await expect
+    .poll(() => dialog.getByRole('img', { name: 'In the archive' }).evaluate((i) => (i as unknown as { naturalWidth: number }).naturalWidth))
+    .toBeGreaterThan(500);
+  if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}-vergleich.png` });
+  await dialog.getByRole('button', { name: 'Back to the parts' }).click();
+  if (process.env.STACK_SHOT) await page.screenshot({ path: `${process.env.STACK_SHOT}-dialog.png` });
+  await first.getByRole('button', { name: 'Leave out' }).click();
+  await expect(first.getByText('Left out: no new document is made of it.')).toBeVisible();
+  await expect(first.getByText('Probably in the archive already')).toBeHidden();
+  await first.getByRole('button', { name: 'Bring it back' }).click();
+  await expect(first.getByText('Probably in the archive already')).toBeVisible();
+  await first.getByRole('button', { name: 'Leave out' }).click();
+
+  await dialog.getByRole('button', { name: 'Split all 1' }).click();
+  await expect(dialog.getByRole('link', { name: 'Abrechnung April' })).toBeVisible();
+  await dialog.getByRole('checkbox', { name: 'Analyse the new documents with AI' }).uncheck();
+  await dialog.getByRole('checkbox', { name: 'Move the original to the trash' }).check();
+  await dialog.getByRole('button', { name: 'Finish', exact: true }).click();
+  await expect(page.getByText('Stacks to split')).toBeHidden();
+});

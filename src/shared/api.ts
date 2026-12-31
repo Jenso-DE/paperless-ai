@@ -1205,6 +1205,16 @@ export interface StackInfo {
   reading: boolean;
 }
 
+/** A document of the archive that is most likely the same paper (POST /api/documents/:id/split/duplicates). */
+export interface SamePaper {
+  id: number;
+  title: string;
+  created: string | null;
+  pages: number;
+  /** What both say: days as YYYY-MM-DD, how many amounts and how many other numbers. */
+  same: { days: string[]; amounts: number; numbers: number };
+}
+
 /** Where the AI would split a scanned stack (POST /api/documents/:id/split/suggest). */
 export interface SplitSuggestion {
   /** The documents in scan order; together they cover every page once. */
