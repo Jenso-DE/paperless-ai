@@ -3,11 +3,11 @@
  * split into new documents, merge several into one.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Merge, RotateCcw, RotateCw, Scissors, Sparkles, Trash2, Undo2 } from 'lucide-react';
-import type { DocumentDetail, SplitSuggestion } from '@shared/api';
+import { ArrowLeft, ArrowRight, Columns2, Merge, RotateCcw, RotateCw, Scissors, Sparkles, Trash2, Undo2 } from 'lucide-react';
+import type { DocumentDetail, SamePaper, SplitSuggestion } from '@shared/api';
 import { Alert, Badge, Button, Field, IconButton, Input, Modal, useToast } from './ui';
 import { del, errorMessage, post } from '../lib/api';
-import { cn } from '../lib/format';
+import { cn, formatDate } from '../lib/format';
 import { t } from '../lib/i18n';
 
 /** Whether a document has a PDF that can be edited (a PDF, or an archived PDF of an Office document or e-mail). */
@@ -180,6 +180,63 @@ function groupsOf(parts: string, total: number, s: SplitSuggestion | null): Part
   return groups;
 }
 
+/** Why a part is taken for a document of the archive: "01.03.2023 · 2 amounts · 4 numbers". */
+const sameText = ({ same }: SamePaper) =>
+  [
+    ...same.days.slice(0, 3).map((d) => formatDate(d)),
+    same.amounts ? t('{n} amount(s)', { n: same.amounts }) : '',
+    same.numbers ? t('{n} number(s)', { n: same.numbers }) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+/** A part of the stack next to the document of the archive that is most likely the same paper. */
+function ComparePages({ pages, image, other }: { pages: number[]; image: (page: number) => string; other: SamePaper }) {
+  const [at, setAt] = useState(0);
+  /** An image of the archive has no pages to show. */
+  const [failed, setFailed] = useState<string | null>(null);
+  const count = Math.max(pages.length, other.pages);
+  const sides = [
+    { label: t('In this stack'), src: pages[at] === undefined ? null : image(pages[at]) },
+    { label: t('In the archive'), src: at < other.pages ? `/api/documents/${other.id}/pages/${at + 1}/image?width=1000` : null },
+  ];
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 text-sm break-words">
+          {t('Page {page} of {total}', { page: at + 1, total: count })} · {t('The same in both:')} {sameText(other)}
+        </span>
+        <IconButton label={t('Previous page')} disabled={at <= 0} onClick={() => setAt(at - 1)}>
+          <ArrowLeft className="size-4" />
+        </IconButton>
+        <IconButton label={t('Next page')} disabled={at >= count - 1} onClick={() => setAt(at + 1)}>
+          <ArrowRight className="size-4" />
+        </IconButton>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        {sides.map((s) => (
+          <figure key={s.label} className="min-w-0 space-y-1">
+            <figcaption className="text-xs text-muted">{s.label}</figcaption>
+            {s.src && s.src !== failed ? (
+              <img
+                key={s.src}
+                src={s.src}
+                alt={s.label}
+                onError={() => setFailed(s.src)}
+                className="w-full rounded-lg border border-border"
+              />
+            ) : (
+              <p className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted">
+                {s.src ? t('This page cannot be shown.') : t('No such page')}
+              </p>
+            )}
+          </figure>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** A document already made of a part. */
 interface Created {
   from: number;
@@ -220,16 +277,22 @@ export function SplitModal({
   /** Page shown large. */
   const [zoom, setZoom] = useState<number | null>(null);
   const [finishing, setFinishing] = useState(false);
+  /** Documents of the archive that are most likely the same paper, by the pages of the part; null: none. */
+  const [same, setSame] = useState<ReadonlyMap<string, SamePaper | null>>(new Map());
+  /** Parts the user looked at: no duplicate. */
+  const [different, setDifferent] = useState<ReadonlySet<string>>(new Set());
+  /** Part shown next to its document of the archive (its first page). */
+  const [comparing, setComparing] = useState<number | null>(null);
   // The large page starts at its top; back in the list, the page shown last is in view again.
   const content = useRef<HTMLDivElement>(null);
   const lastZoom = useRef<number | null>(null);
   useLayoutEffect(() => {
-    if (zoom !== null) {
-      lastZoom.current = zoom;
+    if (zoom !== null || comparing !== null) {
+      lastZoom.current = zoom ?? comparing;
       content.current?.scrollIntoView({ block: 'start' });
     } else if (lastZoom.current !== null)
       content.current?.querySelector(`[data-page="${lastZoom.current}"]`)?.scrollIntoView({ block: 'center' });
-  }, [zoom, finishing]);
+  }, [zoom, comparing, finishing]);
   /** Null: not chosen yet. */
   const [analyzeChoice, setAnalyze] = useState<boolean | null>(null);
   const [deleteOriginal, setDeleteOriginal] = useState(false);
@@ -255,12 +318,50 @@ export function SplitModal({
   const pageImage = (page: number, width: number) =>
     `/api/documents/${doc.id}/pages/${page}/image?width=${width}&v=${doc.current_version ?? 1}`;
 
+  // Which parts the archive has already. Only the parts that are new are asked for, once the user
+  // stopped changing them; a check that fails is no reason to stop splitting.
+  const keyOf = (g: Part) => pagesOf(g).join(',');
+  const unchecked = suggesting || wholeFile || !valid ? [] : open.map(keyOf).filter((k) => !same.has(k));
+  const wanted = unchecked.join(';');
+  useEffect(() => {
+    if (!wanted) return;
+    const keys = wanted.split(';');
+    const timer = setTimeout(() => {
+      post<{ documents: (SamePaper | null)[] }>(`/api/documents/${doc.id}/split/duplicates`, {
+        parts: keys.map((k) => k.split(',').map(Number)),
+      })
+        .then((r) => r.documents)
+        .catch((err) => {
+          toast.error(`${t('Could not check whether the documents are in the archive already.')} ${errorMessage(err)}`);
+          return keys.map(() => null);
+        })
+        .then((found) => setSame((old) => new Map([...old, ...keys.map((k, i) => [k, found[i] ?? null] as const)])));
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [wanted, doc.id, toast]);
+  const sameOf = (g: Part) => (createdOf(g) || different.has(keyOf(g)) ? null : (same.get(keyOf(g)) ?? null));
+  const compared = comparing === null ? undefined : groups?.find((g) => g.from === comparing);
+  const comparedTo = compared && sameOf(compared);
+  /** Blank pages stay out, unless the part has no others. */
+  const bringBack = (g: Part) => {
+    const all = Array.from({ length: g.to - g.from + 1 }, (_, k) => g.from + k);
+    const blank = suggestion?.blank ?? [];
+    const back = all.every((p) => blank.includes(p)) ? all : all.filter((p) => !blank.includes(p));
+    setRemoved((old) => new Set([...old].filter((p) => !back.includes(p))));
+  };
+  const leaveOut = (g: Part) => {
+    setRemoved((old) => new Set([...old, ...pagesOf(g)]));
+    setComparing(null);
+  };
+
   const suggest = async () => {
     setSuggesting(true);
     try {
       const res = await post<SplitSuggestion>(`/api/documents/${doc.id}/split/suggest`);
       setSuggestion(res);
       setParts(partsText(res));
+      // A scan has its text only now: what was compared before had none.
+      setSame(new Map());
       setRemoved((old) => new Set([...old, ...res.blank]));
     } catch (err) {
       toast.error(errorMessage(err));
@@ -361,10 +462,41 @@ export function SplitModal({
   // made already, the questions of the end come before the dialog closes.
   const close = () => {
     if (busy) return;
-    if (zoom !== null) setZoom(null);
+    if (comparing !== null) setComparing(null);
+    else if (zoom !== null) setZoom(null);
     else if (created.length && !finishing) setFinishing(true);
     else onClose();
   };
+
+  if (compared && comparedTo)
+    return (
+      <Modal
+        open
+        onClose={close}
+        size="xl"
+        title={t('Is this the same document?')}
+        footer={
+          <>
+            <Button variant="ghost" onClick={close}>
+              {t('Back to the parts')}
+            </Button>
+            <Button
+              onClick={() => {
+                setDifferent((old) => new Set([...old, keyOf(compared)]));
+                setComparing(null);
+              }}
+            >
+              {t('No duplicate')}
+            </Button>
+            <Button variant="primary" icon={<Trash2 className="size-4" />} onClick={() => leaveOut(compared)}>
+              {t('Leave out')}
+            </Button>
+          </>
+        }
+      >
+        <ComparePages pages={pagesOf(compared)} image={(page) => pageImage(page, 1000)} other={comparedTo} />
+      </Modal>
+    );
 
   if (finishing)
     return (
@@ -538,6 +670,7 @@ export function SplitModal({
           {groups?.map((g) => {
             const made = createdOf(g);
             const before = joinable(g);
+            const found = sameOf(g);
             return (
               <section
                 key={g.from}
@@ -572,6 +705,37 @@ export function SplitModal({
                     )}
                   </span>
                 </div>
+                {found && (
+                  <Alert
+                    tone="warn"
+                    className="mt-2"
+                    title={t('Probably in the archive already')}
+                    action={
+                      <span className="flex flex-wrap items-center justify-end gap-1">
+                        <Button icon={<Columns2 className="size-4" />} disabled={busy} onClick={() => setComparing(g.from)}>
+                          {t('Compare')}
+                        </Button>
+                        <Button variant="ghost" disabled={busy} onClick={() => leaveOut(g)}>
+                          {t('Leave out')}
+                        </Button>
+                      </span>
+                    }
+                  >
+                    <a href={`/documents/${found.id}`} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                      #{found.id} {found.title}
+                    </a>
+                    <br />
+                    {t('The same in both:')} {sameText(found)}
+                  </Alert>
+                )}
+                {!made && !pagesOf(g).length && (
+                  <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                    {t('Left out: no new document is made of it.')}
+                    <Button variant="ghost" disabled={busy} onClick={() => bringBack(g)}>
+                      {t('Bring it back')}
+                    </Button>
+                  </p>
+                )}
                 <ul className={cn('mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6', made && 'opacity-60')}>
                   {Array.from({ length: g.to - g.from + 1 }, (_, k) => g.from + k).map((page) => (
                     <li key={page} data-page={page} className="rounded-lg border border-border bg-surface-2 p-1">

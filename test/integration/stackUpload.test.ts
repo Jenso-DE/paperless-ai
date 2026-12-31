@@ -10,7 +10,8 @@ import { makePdf } from '../helpers/pdf.js';
 import { hashPassword, issueSession, SESSION_COOKIE } from '../../src/server/auth.js';
 import { ANALYSIS_SKIPPED_REASON, STACK_REASON } from '../../src/server/processing/engine.js';
 import type { LocalBackend } from '../../src/server/archive/backend.js';
-import type { DocumentDetail, StackInfo, UploadResult, WatchFolder } from '../../src/shared/api.js';
+import { SYSTEM_SCOPE } from '../../src/server/access/scope.js';
+import type { DocumentDetail, SamePaper, StackInfo, UploadResult, WatchFolder } from '../../src/shared/api.js';
 
 let h: Harness;
 let cookie: string;
@@ -127,5 +128,68 @@ describe('upload of a stack', () => {
     expect((await h.inject({ method: 'POST', url: `/api/documents/${id}/split/done`, headers: { cookie: viewer }, payload: {} })).statusCode).toBe(403);
     await h.inject({ method: 'DELETE', url: `/api/documents/${id}`, headers: { cookie } });
     expect(await stacks()).toEqual([]);
+  });
+});
+
+describe('a stack with letters the archive has already', () => {
+  /** An invented invoice: with another month it is almost the same text. */
+  const letter = (day: string, number: string, amount: string) => [
+    'Nordlicht Energie GmbH, Hafenstrasse 4, 28217 Bremen',
+    'Herrn Peter Beispiel, Musterweg 12, 28195 Bremen',
+    `Bremen, ${day}`,
+    `Rechnungsnummer ${number}, Kundennummer 40118822`,
+    'Guten Tag, wir berechnen Ihnen den folgenden Verbrauch.',
+    'Bitte ueberweisen Sie den Betrag innerhalb von 14 Tagen.',
+    `Grundpreis 11,90 EUR, Gesamtbetrag ${amount} EUR`,
+    'Vielen Dank fuer Ihr Vertrauen, Ihr Kundenservice',
+  ];
+  const march = letter('01.03.2023', '88120440', '101,36');
+  const store = async (pages: string[][], title: string) =>
+    (await (h.ctx.archive() as LocalBackend).ingest(SYSTEM_SCOPE, { data: makePdf(pages), filename: `${title}.pdf` }, 'api', { skipAnalysis: true, title })).documentId!;
+  const check = (id: number, parts: number[][], c = cookie) =>
+    h.inject({ method: 'POST', url: `/api/documents/${id}/split/duplicates`, headers: { cookie: c }, payload: { parts } });
+
+  it('names the document, but not one of another month', async () => {
+    const old = await store([march], 'Strom März');
+    const other = await store([letter('02.04.2023', '88121811', '104,20')], 'Strom April');
+    const stack = await upload(makePdf([[...march, 'Eingegangen'], letter('03.05.2023', '88123182', '99,17'), ['Zettel']]), { stack: 'true' });
+    await h.engine.drain();
+
+    const res = await check(stack, [[1], [2], [3]]);
+    expect(res.statusCode, res.body).toBe(200);
+    const { documents } = res.json() as { documents: (SamePaper | null)[] };
+    expect(documents).toEqual([
+      { id: old, title: 'Strom März', created: null, pages: 1, same: { days: ['2023-03-01'], amounts: 2, numbers: expect.any(Number) } },
+      null,
+      null,
+    ]);
+    // Neither the AI nor the OCR is asked, and nothing changes.
+    expect(h.llm.requests).toHaveLength(0);
+    expect(h.ocrEngine.calls).toHaveLength(0);
+    expect(await stacks()).toHaveLength(1);
+
+    // Two letters in one part are neither of them, and one in the trash does not count.
+    expect((await check(stack, [[1, 2]])).json()).toEqual({ documents: [null] });
+    expect((await h.inject({ method: 'DELETE', url: `/api/documents/${old}`, headers: { cookie } })).statusCode).toBe(200);
+    expect((await check(stack, [[1]])).json()).toEqual({ documents: [null] });
+    expect((await read(other)).title).toBe('Strom April');
+  });
+
+  it('names no document of a library the user cannot read', async () => {
+    const hidden = await store([march], 'Geheim');
+    const lib = await send('/api/libraries', { name: 'Privat' });
+    expect(lib.statusCode, lib.body).toBeLessThan(300);
+    h.ctx.db.prepare('UPDATE lib_documents SET library_id = ? WHERE id = ?').run((lib.json() as { id: number }).id, hidden);
+    const stack = await upload(makePdf([march, ['Zettel']]), { stack: 'true' });
+    await h.engine.drain();
+    expect((await check(stack, [[1]])).json()).toMatchObject({ documents: [{ id: hidden }] });
+
+    const id = h.ctx.repos.users.create('vera', await hashPassword('vera password 1'), 'member');
+    const main = (h.ctx.archive() as LocalBackend).row(stack)!.library_id;
+    h.ctx.repos.libraries.setMember(main, 'user', id, 'editor');
+    const vera = `${SESSION_COOKIE}=${await issueSession(h.ctx, h.ctx.repos.users.byId(id)!)}`;
+    expect((await check(stack, [[1]], vera)).json()).toEqual({ documents: [null] });
+    h.ctx.repos.libraries.setMember(main, 'user', id, 'viewer');
+    expect((await check(stack, [[1]], vera)).statusCode).toBe(403);
   });
 });

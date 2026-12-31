@@ -4,6 +4,7 @@
  *   POST /api/documents/:id/pages   { pages: [{ page, rotate? }] }  → a new version: these pages, in this order, turned
  *   POST /api/documents/:id/split   { parts: "1-2, 3-5" | [[1,2],[3,4,5]], titles?, inherit?, deleteOriginal? }  → new documents
  *   POST /api/documents/:id/split/suggest  → where the AI would split (changes nothing)
+ *   POST /api/documents/:id/split/duplicates  { parts: [[1,2],[3]] }  → which of them the archive has already (no AI, changes nothing)
  *   GET  /api/documents/stacks  → uploaded stacks that wait to be split
  *   POST /api/documents/:id/split/done  → the stack is dealt with (it may stay, as a document)
  *   POST /api/documents/merge       { ids, title?, deleteOriginals? }  → one new document
@@ -22,7 +23,7 @@ import { editPages, mergePdfs, pageCount, parseParts, splitPdf, type PageEdit } 
 import { blankPages, pdfPageTexts, renderPdfPage } from '../archive/files.js';
 import { suggestSplit } from '../archive/splitSuggest.js';
 import { readableChars } from '../ocr/render.js';
-import type { SplitSuggestion, StackInfo } from '../../shared/api.js';
+import type { SamePaper, SplitSuggestion, StackInfo } from '../../shared/api.js';
 import { canEdit, hasScope, userIdOf, type AccessScope } from '../access/scope.js';
 import { audit } from '../access/context.js';
 import { ANALYSIS_SKIPPED_REASON, STACK_REASON } from '../processing/engine.js';
@@ -269,6 +270,64 @@ export const pdfEditRoutes =
       },
     );
 
+    /** The texts of the pages of the last stacks, as used for the suggestion: taking a large PDF apart takes a while. */
+    const pageTexts = new Map<string, string[]>();
+    const textsKey = (row: { id: number; current_version: number }) => `${row.id}:${row.current_version}`;
+    /**
+     * What is known of the pages without reading any: the text in the PDF, what the OCR has read, and the
+     * text of the archived PDF. `unread` (1 = first) are the pages without text that the OCR has not read yet.
+     */
+    const knownTexts = async (b: LocalBackend, row: { id: number; current_version: number }, bytes: Uint8Array) => {
+      const pages = await pdfPageTexts(bytes);
+      const before = ocr.pageTexts(row.id, bytes);
+      fillTexts(pages, before);
+      // What the OCR has read and found nothing on is blank: it is not read again.
+      let unread = pages.flatMap((p, i) => (readableChars(p) || typeof before[i] === 'string' ? [] : [i + 1]));
+      const archived = unread.length ? b.fileRow(row.id, row.current_version, 'archive') : undefined;
+      if (archived) {
+        // Read elsewhere, or before the texts of the pages were kept: the archived PDF has the text, as far as it was read.
+        const last = fillTexts(pages, await pdfPageTexts(new Uint8Array(await b.blobs.read(archived.blob_sha256))));
+        unread = unread.filter((page) => page > last);
+      }
+      return { pages, unread };
+    };
+    /** Put texts where a page has none; returns the last page that got one (0 = none). */
+    const fillTexts = (pages: string[], texts: (string | null)[]) => {
+      let last = 0;
+      pages.forEach((page, i) => {
+        if (readableChars(page) || !readableChars(texts[i] ?? '')) return;
+        pages[i] = texts[i]!;
+        last = i + 1;
+      });
+      return last;
+    };
+
+    app.post(
+      '/api/documents/:id/split/duplicates',
+      {
+        schema: {
+          tags: ['Documents'],
+          summary: 'Which parts of a stack are in the archive already',
+          description:
+            'For each part (page numbers) the document that is most likely the same paper, scanned before, or null. Compares the texts: dates, amounts, numbers and names must agree, so it rather misses one than names a wrong one. No AI; pages without text are not read for it. Changes nothing.',
+          params: id,
+          body: z.object({
+            parts: z
+              .array(z.array(z.number().int().min(1)).min(1))
+              .min(1)
+              .max(500),
+          }),
+        },
+      },
+      async (req): Promise<{ documents: (SamePaper | null)[] }> => {
+        const b = local();
+        const row = b.editableRow(req.access!, req.params.id);
+        const pages = pageTexts.get(textsKey(row)) ?? (await knownTexts(b, row, (await pdfOf(b, req.access!, row.id)).bytes)).pages;
+        const texts = req.body.parts.map((part) => part.map((p) => pages[p - 1] ?? '').join('\n'));
+        return { documents: await b.samePapers(req.access!, texts, row.id) };
+      },
+    );
+
     app.post(
       '/api/documents/:id/split/suggest',
       {
@@ -283,32 +342,14 @@ export const pdfEditRoutes =
       async (req): Promise<SplitSuggestion> => {
         const b = local();
         const { row, bytes } = await pdfOf(b, req.access!, req.params.id);
-        const pages = await pdfPageTexts(bytes);
+        const { pages, unread } = await knownTexts(b, row, bytes);
         if (pages.length < 2) throw badRequest('The PDF has only one page');
-        /** Put texts where a page has none; returns the last page that got one (0 = none). */
-        const fill = (texts: (string | null)[]) => {
-          let last = 0;
-          pages.forEach((page, i) => {
-            if (readableChars(page) || !readableChars(texts[i] ?? '')) return;
-            pages[i] = texts[i]!;
-            last = i + 1;
-          });
-          return last;
-        };
-        const before = ocr.pageTexts(row.id, bytes);
-        fill(before);
-        // What the OCR has read and found nothing on is blank: it is not read again.
-        let unread = pages.flatMap((p, i) => (readableChars(p) || typeof before[i] === 'string' ? [] : [i + 1]));
-        const archived = unread.length ? b.fileRow(row.id, row.current_version, 'archive') : undefined;
-        if (archived) {
-          // Read elsewhere, or before the texts of the pages were kept: the archived PDF has the text, as far as it was read.
-          const last = fill(await pdfPageTexts(new Uint8Array(await b.blobs.read(archived.blob_sha256))));
-          unread = unread.filter((page) => page > last);
-        }
         if (unread.length) {
           await ocr.readPages(row.id, bytes, unread);
-          fill(ocr.pageTexts(row.id, bytes));
+          fillTexts(pages, ocr.pageTexts(row.id, bytes));
         }
+        pageTexts.set(textsKey(row), pages);
+        if (pageTexts.size > 5) pageTexts.delete(pageTexts.keys().next().value!);
         const suggestion = await suggestSplit(ctx, pages, row.id);
         // The OCR reads a punch hole as "0": one character is no text. What counts is the look of the page.
         const candidates = pages.flatMap((p, i) => (readableChars(p) <= 1 ? [i + 1] : []));

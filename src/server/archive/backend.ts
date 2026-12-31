@@ -5,7 +5,8 @@
  */
 import path from 'node:path';
 import fs from 'node:fs';
-import type { ActivityItem, DocumentNote } from '../../shared/api.js';
+import { setImmediate as yieldTick } from 'node:timers/promises';
+import type { ActivityItem, DocumentNote, SamePaper } from '../../shared/api.js';
 import type { AppContext } from '../context.js';
 import type { AppConfig } from '../config/schema.js';
 import { canEdit, canRead, editableLibraries, hasScope, readableLibraries, roleIn, userIdOf, type AccessScope } from '../access/scope.js';
@@ -41,7 +42,8 @@ import { cleanName, normalizeName } from '../backend/metadata.js';
 import { ftsHighlight, ftsMatch, ftsWhere } from './ftsQuery.js';
 import { BlobStore } from './blobs.js';
 import { resetFts } from './schema.js';
-import { addWords } from './words.js';
+import { samePaper, textFacts, type TextFacts } from './duplicates.js';
+import { addWords, foldWord } from './words.js';
 import { displayValue, fromColumns, parseOptions, toColumns, type FieldColumns } from './fields.js';
 import { customFieldSql } from './customFieldSql.js';
 import { selectOptionObjects } from '../paperless/selectOptions.js';
@@ -117,6 +119,14 @@ const ACTOR: Record<ChangeOrigin['actor'], string> = {
 };
 
 const json = (v: unknown) => JSON.stringify(v);
+
+/** To find the same paper: the rarest words of a text, and the documents with the most of them to compare with. */
+const SAME_PAPER_WORDS = 40;
+const SAME_PAPER_CANDIDATES = 12;
+/** The words of a text as the full text index has them. */
+const indexWords = (text: string): string[] => [...new Set(foldWord(text).match(/[\p{L}\p{N}\p{M}]+/gu) ?? [])];
+/** duplicates.ts writes ß as ss, the index does not. */
+const spellings = (word: string): string[] => (word.includes('ss') ? [word, word.replace('ss', 'ß')] : [word]);
 
 /** Documents whose id is in a JSON array parameter. */
 const IN_IDS = 'IN (SELECT value FROM json_each(?))';
@@ -1261,6 +1271,92 @@ export class LocalBackend implements DocumentBackend {
       for (const r of rows) out.set(r.sha, r.id);
     }
     return out;
+  }
+
+  /**
+   * For each text the document of the archive that is most likely the same paper, or null
+   * (duplicates.ts). `exclude`: the stack the texts are from, which contains all of them.
+   */
+  async samePapers(scope: AccessScope, texts: string[], exclude: number): Promise<(SamePaper | null)[]> {
+    const stack = await this.reader.get<{ text: string }>(
+      `SELECT t.text FROM lib_documents d
+       JOIN lib_document_text t ON t.document_id = d.id AND t.version = d.current_version WHERE d.id = ?`,
+      [exclude],
+    );
+    const stackIndex = new Set(indexWords(stack?.text ?? ''));
+    const inStack = (word: string) => spellings(word).some((s) => stackIndex.has(s));
+    const w = this.whereOf(scope, {});
+    const out: (SamePaper | null)[] = [];
+    const factsOf = new Map<number, TextFacts>();
+    for (const text of texts) {
+      await yieldTick();
+      const facts = textFacts(text);
+      const count = await this.wordCounts(indexWords(text));
+      // Words the archive has, too, the rarest first: a number or name that only the same paper has.
+      const rare = [...count]
+        .filter(([word, n]) => word.length >= 4 && n > (stackIndex.has(word) ? 1 : 0))
+        .sort((x, y) => x[1] - y[1]);
+      if (!facts.dates.size || !rare.length) {
+        out.push(null);
+        continue;
+      }
+      const match = `{title body} : (${rare
+        .slice(0, SAME_PAPER_WORDS)
+        .map(([word]) => `"${word}"`)
+        .join(' OR ')})`;
+      const rows = await this.reader.all<{
+        id: number;
+        title: string;
+        created: string | null;
+        page_count: number | null;
+        text: string;
+      }>(
+        `SELECT d.id, d.title, d.created, d.page_count, t.text FROM lib_fts
+         JOIN lib_documents d ON d.id = lib_fts.rowid
+         JOIN lib_document_text t ON t.document_id = d.id AND t.version = d.current_version
+         WHERE lib_fts MATCH ? AND d.id <> ? AND ${w.sql} ORDER BY lib_fts.rank LIMIT ?`,
+        [match, exclude, ...w.params, SAME_PAPER_CANDIDATES],
+      );
+      let best: { hit: SamePaper; words: number } | null = null;
+      for (const r of rows) {
+        const other = factsOf.get(r.id) ?? textFacts(r.text);
+        factsOf.set(r.id, other);
+        // Most are out already when every other word may be a misread one; only the rest is looked up.
+        if (!samePaper(facts, other, () => false)) continue;
+        const known = new Map([...count, ...(await this.wordCounts(indexWords(r.text)))]);
+        const theirs = new Set(other.words.values());
+        // Another document has the word, too: neither the stack nor this one.
+        const isWord = (word: string) =>
+          Math.max(...spellings(word).map((s) => known.get(s) ?? 0)) - (inStack(word) ? 1 : 0) - (theirs.has(word) ? 1 : 0) > 0;
+        const c = samePaper(facts, other, isWord);
+        if (!c || (best && best.words >= c.words)) continue;
+        best = {
+          words: c.words,
+          hit: {
+            id: r.id,
+            title: r.title,
+            created: r.created,
+            pages: r.page_count ?? 0,
+            same: {
+              days: c.same.dates.filter((d) => d.length === 10).sort(),
+              amounts: c.same.amounts.length,
+              numbers: c.same.numbers.length,
+            },
+          },
+        };
+      }
+      out.push(best?.hit ?? null);
+    }
+    return out;
+  }
+
+  /** In how many documents the words are (as the full text index writes them). */
+  private async wordCounts(words: string[]): Promise<Map<string, number>> {
+    const rows = await this.reader.all<{ term: string; doc: number }>(
+      'SELECT t.term, t.doc FROM json_each(?) j CROSS JOIN lib_fts_terms t ON t.term = j.value',
+      [JSON.stringify(words)],
+    );
+    return new Map(rows.map((r) => [r.term, r.doc]));
   }
 
   /** Ids of all documents of the filter the caller can read, ascending (sync clients find deletions with them). */
