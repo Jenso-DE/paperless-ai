@@ -1585,6 +1585,8 @@ test('uploads a stack, which waits in the inbox and is split with a suggestion',
       },
     });
   });
+  let progress = { step: 'ocr', page: 2, pages: 3, seconds: 65 };
+  await page.route('**/split/progress', (route) => route.fulfill({ json: progress }));
   await page.goto('/inbox');
   await page.getByRole('switch', { name: 'Stack without separator sheets' }).click();
   await expect(page.getByRole('switch', { name: 'Do not analyse with the AI' })).toBeDisabled();
@@ -1598,7 +1600,9 @@ test('uploads a stack, which waits in the inbox and is split with a suggestion',
 
   // Nothing is divided before the AI has answered.
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('heading', { name: 'The AI is looking for the documents…' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'The OCR is reading page 2 of 3… 1:05' })).toBeVisible();
+  progress = { step: 'ai', page: 0, pages: 0, seconds: 7 };
+  await expect(dialog.getByRole('heading', { name: 'The AI is looking for the documents… 0:07' })).toBeVisible();
   await expect(dialog.getByRole('textbox', { name: 'Parts' })).toHaveValue('1-3');
   await expect(dialog.getByRole('textbox', { name: 'Parts' })).toBeDisabled();
   await expect(dialog.getByRole('region')).toHaveCount(1);

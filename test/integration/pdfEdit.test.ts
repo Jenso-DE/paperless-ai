@@ -207,6 +207,38 @@ describe('editing PDFs', () => {
     expect(h.ctx.db.prepare('SELECT COUNT(*) AS c FROM ocr_page_texts').get()).toEqual({ c: 0 });
   });
 
+  it('tells what a suggestion is doing while it runs', async () => {
+    h = await createHarness({ archive: 'builtin', config: { ocr: { mode: 'manual' } } });
+    const cookie = await h.login();
+    const id = (await local().ingest(SYSTEM_SCOPE, { data: makePdf([['Rechnung der Stadtwerke'], [], []]), filename: 'scan.pdf' }, 'api', { skipAnalysis: true })).documentId!;
+    const progress = async () => (await h.inject({ method: 'GET', url: `/api/documents/${id}/split/progress`, headers: { cookie } })).json();
+    const idle = { step: null, page: 0, pages: 0, seconds: 0 };
+    expect(await progress()).toEqual(idle);
+
+    // The OCR stops on the second of the two pages without text until it was asked for.
+    let goOn = () => {};
+    const halted = new Promise<void>((resolve) => (goOn = resolve));
+    Object.assign(h.ocrEngine, { pages: 2 });
+    const run = h.ocrEngine.run.bind(h.ocrEngine);
+    h.ocrEngine.run = async (bytes, render, onProgress) => {
+      const result = await run(bytes, render, onProgress);
+      await halted;
+      return result;
+    };
+    h.llm.reply(JSON.stringify({ documents: [{ first_page: 1, title: 'A', confidence: 0.9 }] }));
+    const ask = () => h.inject({ method: 'POST', url: `/api/documents/${id}/split/suggest`, headers: { cookie } });
+    const answer = ask();
+    await expect.poll(progress).toMatchObject({ step: 'ocr', page: 2, pages: 2 });
+    goOn();
+    expect((await answer).statusCode).toBe(200);
+    expect(await progress()).toEqual(idle);
+
+    // A suggestion that fails is over, too.
+    h.llm.reply('{}');
+    expect((await ask()).statusCode).toBeGreaterThanOrEqual(400);
+    expect(await progress()).toEqual(idle);
+  });
+
   it('takes the text of the searchable PDF and reads only the pages after it', async () => {
     h = await createHarness({ archive: 'builtin', config: { ocr: { mode: 'manual' } } });
     const cookie = await h.login();

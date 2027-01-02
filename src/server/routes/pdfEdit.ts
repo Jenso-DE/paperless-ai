@@ -4,6 +4,7 @@
  *   POST /api/documents/:id/pages   { pages: [{ page, rotate? }] }  → a new version: these pages, in this order, turned
  *   POST /api/documents/:id/split   { parts: "1-2, 3-5" | [[1,2],[3,4,5]], titles?, inherit?, deleteOriginal? }  → new documents
  *   POST /api/documents/:id/split/suggest  → where the AI would split (changes nothing)
+ *   GET  /api/documents/:id/split/progress  → what that suggestion is doing right now
  *   POST /api/documents/:id/split/duplicates  { parts: [[1,2],[3]] }  → which of them the archive has already (no AI, changes nothing)
  *   GET  /api/documents/stacks  → uploaded stacks that wait to be split
  *   POST /api/documents/:id/split/done  → the stack is dealt with (it may stay, as a document)
@@ -23,7 +24,7 @@ import { editPages, mergePdfs, pageCount, parseParts, splitPdf, type PageEdit } 
 import { blankPages, pdfPageTexts, renderPdfPage } from '../archive/files.js';
 import { suggestSplit } from '../archive/splitSuggest.js';
 import { readableChars } from '../ocr/render.js';
-import type { SamePaper, SplitSuggestion, StackInfo } from '../../shared/api.js';
+import type { SamePaper, SplitProgress, SplitSuggestion, StackInfo } from '../../shared/api.js';
 import { canEdit, hasScope, userIdOf, type AccessScope } from '../access/scope.js';
 import { audit } from '../access/context.js';
 import { ANALYSIS_SKIPPED_REASON, STACK_REASON } from '../processing/engine.js';
@@ -328,6 +329,27 @@ export const pdfEditRoutes =
       },
     );
 
+    /** The suggestions that run right now, by document. */
+    const running = new Map<number, Omit<SplitProgress, 'seconds'> & { since: number }>();
+
+    app.get(
+      '/api/documents/:id/split/progress',
+      {
+        schema: {
+          tags: ['Documents'],
+          summary: 'What the suggestion for a stack is doing',
+          description: 'While `/split/suggest` runs: `ocr` with the page being read, then `ai`. `step` is null when none runs.',
+          params: id,
+        },
+      },
+      async (req): Promise<SplitProgress> => {
+        const now = running.get(local().editableRow(req.access!, req.params.id).id);
+        if (!now) return { step: null, page: 0, pages: 0, seconds: 0 };
+        const { since, ...state } = now;
+        return { ...state, seconds: Math.floor((Date.now() - since) / 1000) };
+      },
+    );
+
     app.post(
       '/api/documents/:id/split/suggest',
       {
@@ -344,16 +366,25 @@ export const pdfEditRoutes =
         const { row, bytes } = await pdfOf(b, req.access!, req.params.id);
         const { pages, unread } = await knownTexts(b, row, bytes);
         if (pages.length < 2) throw badRequest('The PDF has only one page');
-        if (unread.length) {
-          await ocr.readPages(row.id, bytes, unread);
-          fillTexts(pages, ocr.pageTexts(row.id, bytes));
+        const progress: Omit<SplitProgress, 'seconds'> & { since: number } = { step: 'ai', page: 0, pages: 0, since: Date.now() };
+        running.set(row.id, progress);
+        try {
+          if (unread.length) {
+            Object.assign(progress, { step: 'ocr', pages: unread.length });
+            await ocr.readPages(row.id, bytes, unread, (page) => (progress.page = page));
+            fillTexts(pages, ocr.pageTexts(row.id, bytes));
+            Object.assign(progress, { step: 'ai', page: 0, pages: 0, since: Date.now() });
+          }
+          pageTexts.set(textsKey(row), pages);
+          if (pageTexts.size > 5) pageTexts.delete(pageTexts.keys().next().value!);
+          const suggestion = await suggestSplit(ctx, pages, row.id);
+          // The OCR reads a punch hole as "0": one character is no text. What counts is the look of the page.
+          const candidates = pages.flatMap((p, i) => (readableChars(p) <= 1 ? [i + 1] : []));
+          return { ...suggestion, pages: pages.length, blank: await blankPages(bytes, candidates), ocr: unread.length > 0 };
+        } finally {
+          // Asked twice at the same time, the later one is shown.
+          if (running.get(row.id) === progress) running.delete(row.id);
         }
-        pageTexts.set(textsKey(row), pages);
-        if (pageTexts.size > 5) pageTexts.delete(pageTexts.keys().next().value!);
-        const suggestion = await suggestSplit(ctx, pages, row.id);
-        // The OCR reads a punch hole as "0": one character is no text. What counts is the look of the page.
-        const candidates = pages.flatMap((p, i) => (readableChars(p) <= 1 ? [i + 1] : []));
-        return { ...suggestion, pages: pages.length, blank: await blankPages(bytes, candidates), ocr: unread.length > 0 };
       },
     );
 

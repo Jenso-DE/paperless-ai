@@ -1215,6 +1215,17 @@ export interface SamePaper {
   same: { days: string[]; amounts: number; numbers: number };
 }
 
+/** What the suggestion for a stack is doing right now (GET /api/documents/:id/split/progress). */
+export interface SplitProgress {
+  /** ocr: pages without text are read; ai: the AI has been asked; null: nothing runs. */
+  step: 'ocr' | 'ai' | null;
+  /** Page the OCR reads, of those it has to read (0 = it has not started yet). */
+  page: number;
+  pages: number;
+  /** Since this step began. */
+  seconds: number;
+}
+
 /** Where the AI would split a scanned stack (POST /api/documents/:id/split/suggest). */
 export interface SplitSuggestion {
   /** The documents in scan order; together they cover every page once. */

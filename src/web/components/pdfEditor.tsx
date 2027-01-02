@@ -4,10 +4,11 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Columns2, Merge, RotateCcw, RotateCw, Scissors, Sparkles, Trash2, Undo2 } from 'lucide-react';
-import type { DocumentDetail, SamePaper, SplitSuggestion } from '@shared/api';
+import type { DocumentDetail, SamePaper, SplitProgress, SplitSuggestion } from '@shared/api';
 import { Alert, Badge, Button, Field, IconButton, Input, Modal, useToast } from './ui';
-import { del, errorMessage, post } from '../lib/api';
+import { del, errorMessage, get, post } from '../lib/api';
 import { cn, formatDate } from '../lib/format';
+import { useInterval } from '../lib/hooks';
 import { t } from '../lib/i18n';
 
 /** Whether a document has a PDF that can be edited (a PDF, or an archived PDF of an Office document or e-mail). */
@@ -163,6 +164,14 @@ interface Part {
   unsure: boolean;
 }
 
+/** What the suggestion is doing. The time comes from the server: it stands still when that no longer answers. */
+function progressText(p: SplitProgress | null): string {
+  if (!p?.step) return t('The suggestion is being prepared…');
+  const time = `${Math.floor(p.seconds / 60)}:${String(p.seconds % 60).padStart(2, '0')}`;
+  if (p.step === 'ai') return `${t('The AI is looking for the documents…')} ${time}`;
+  return `${p.page ? t('The OCR is reading page {page} of {pages}…', { page: p.page, pages: p.pages }) : t('Waiting for the OCR…')} ${time}`;
+}
+
 /** The parts as page ranges with the suggested titles; null while the text is no valid list of parts. */
 function groupsOf(parts: string, total: number, s: SplitSuggestion | null): Part[] | null {
   const groups: Part[] = [];
@@ -270,6 +279,14 @@ export function SplitModal({
   const [parts, setParts] = useState(total > 1 && !autoSuggest && !doc.stack ? `1, 2-${total}` : whole);
   const [suggestion, setSuggestion] = useState<SplitSuggestion | null>(null);
   const [suggesting, setSuggesting] = useState(false);
+  const [progress, setProgress] = useState<SplitProgress | null>(null);
+  useInterval(
+    () => {
+      // An answer that is missing once is no error: the next one follows in a second.
+      get<SplitProgress>(`/api/documents/${doc.id}/split/progress`).then(setProgress, () => {});
+    },
+    suggesting ? 1000 : null,
+  );
   /** Pages that go into no new document. */
   const [removed, setRemoved] = useState<ReadonlySet<number>>(new Set());
   const [created, setCreated] = useState<Created[]>([]);
@@ -312,7 +329,7 @@ export function SplitModal({
   const wholeFile = groups?.length === 1 && pagesOf(groups[0]).length === total;
   const canSplit = valid && !wholeFile && !busy && !suggesting;
   const nameOf = (g: Part) =>
-    suggesting ? t('The AI is looking for the documents…') : g.title || t('Document {n}', { n: (groups?.indexOf(g) ?? 0) + 1 });
+    suggesting ? progressText(progress) : g.title || t('Document {n}', { n: (groups?.indexOf(g) ?? 0) + 1 });
   const zoomed = zoom === null ? undefined : groups?.find((g) => zoom >= g.from && zoom <= g.to);
   const pagesLeft = total - created.reduce((n, c) => n + c.pages, 0);
   const pageImage = (page: number, width: number) =>
@@ -355,6 +372,7 @@ export function SplitModal({
   };
 
   const suggest = async () => {
+    setProgress(null);
     setSuggesting(true);
     try {
       const res = await post<SplitSuggestion>(`/api/documents/${doc.id}/split/suggest`);

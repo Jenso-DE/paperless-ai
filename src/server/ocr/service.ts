@@ -290,11 +290,11 @@ export class OcrService {
    * Read these pages (1 = first) of a PDF of a document with the engine of the settings. Their texts
    * are kept for the next time (`pageTexts`); the text of the document stays as it is.
    */
-  async readPages(documentId: number, bytes: Uint8Array, pages: number[], signal?: AbortSignal): Promise<void> {
+  async readPages(documentId: number, bytes: Uint8Array, pages: number[], onProgress?: OcrProgress, signal?: AbortSignal): Promise<void> {
     if (!(await this.canRead())) throw new UserError(`OCR is not available in this installation (${this.missingLibraries()} missing)`);
     const all = pages.length === (await pageCount(bytes));
     const file = all ? bytes : await editPages(bytes, pages.map((page) => ({ page })));
-    const result = await this.documentEngine(documentId).run(file, { dpi: OCR_QUALITY_PRESETS[this.cfg.quality].dpi, maxPages: 0 }, undefined, signal);
+    const result = await this.documentEngine(documentId).run(file, { dpi: OCR_QUALITY_PRESETS[this.cfg.quality].dpi, maxPages: 0 }, onProgress, signal);
     const read = new Map(result.pages.slice(0, pages.length).map((p, i) => [pages[i] - 1, p.text]));
     this.ctx.repos.ocr.savePageTexts(documentId, sha256(bytes), read);
   }
