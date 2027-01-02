@@ -762,7 +762,8 @@ const MIGRATIONS: Migration[] = [
     },
   },
   {
-    version: 35,
+    // Own build only: far from the official numbers, so that none of them is taken for applied. The table is the one of #1205.
+    version: 9001,
     name: 'OCR text per page',
     up: (db) =>
       db.exec(`

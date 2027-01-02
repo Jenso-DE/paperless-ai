@@ -99,7 +99,7 @@ describe('migrations', () => {
     const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: number }[]).map(
       (r) => r.version,
     );
-    expect(versions).toEqual(Array.from({ length: 35 }, (_, i) => i + 1));
+    expect(versions).toEqual([...Array.from({ length: 34 }, (_, i) => i + 1), 9001]);
     const tables = (db.prepare(`SELECT name FROM sqlite_master WHERE type IN ('table')`).all() as { name: string }[]).map(
       (t) => t.name,
     );
