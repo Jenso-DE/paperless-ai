@@ -2,6 +2,7 @@
  * Upload option "stack": several documents in one PDF are read but not analysed, wait in a list of
  * their own, and leave it when they are split, analysed as one document or put into the trash.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -173,6 +174,18 @@ describe('a stack with letters the archive has already', () => {
     expect((await h.inject({ method: 'DELETE', url: `/api/documents/${old}`, headers: { cookie } })).statusCode).toBe(200);
     expect((await check(stack, [[1]])).json()).toEqual({ documents: [null] });
     expect((await read(other)).title).toBe('Strom April');
+  });
+
+  it('knows a scan by the text the OCR has read, without a suggestion before', async () => {
+    const old = await store([march], 'Strom März');
+    const data = makePdf([[], []]);
+    const stack = await upload(data, { stack: 'true' });
+    await h.engine.drain();
+    const reads = h.ocrEngine.calls.length;
+    expect((await check(stack, [[1], [2]])).json()).toEqual({ documents: [null, null] });
+    h.ctx.repos.ocr.savePageTexts(stack, createHash('sha256').update(data).digest('hex'), new Map([[0, march.join('\n')]]));
+    expect((await check(stack, [[1], [2]])).json()).toMatchObject({ documents: [{ id: old }, null] });
+    expect(h.ocrEngine.calls).toHaveLength(reads);
   });
 
   it('names no document of a library the user cannot read', async () => {
